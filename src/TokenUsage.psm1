@@ -82,35 +82,83 @@ function New-ProviderConfig {
 
 function Get-DefaultAntigravityCommand {
     return @'
-# TokenMonitorAntigravityQuotaCommandVersion=3
+# TokenMonitorAntigravityQuotaCommandVersion=4
 try {
     [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 
     $candidates = New-Object System.Collections.Generic.List[object]
 
+    # 1. Inspect running language_server processes directly (fastest and most reliable for modern Antigravity versions)
+    try {
+        $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like "*language_server*" -and $_.CommandLine -like "*--csrf_token*" }
+        foreach ($p in $procs) {
+            $cmd = $p.CommandLine
+            $csrfMatch = [regex]::Match($cmd, "--csrf_token\s+([0-9a-fA-F-]+)")
+            if (-not $csrfMatch.Success) {
+                continue
+            }
+            $procCsrf = $csrfMatch.Groups[1].Value
+
+            # Collect active listen ports from this process
+            $tcpConns = Get-NetTCPConnection -OwningProcess $p.ProcessId -State Listen -ErrorAction SilentlyContinue
+            foreach ($conn in $tcpConns) {
+                if ($conn.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::', '::1')) {
+                    [void]$candidates.Add([pscustomobject]@{
+                        Source = "Process"
+                        Port = [string]$conn.LocalPort
+                        Csrf = $procCsrf
+                    })
+                }
+            }
+
+            # Also associate with recent ports logged in Antigravity main.log
+            $hubLog = Join-Path $env:APPDATA "Antigravity\logs\main.log"
+            if (Test-Path -LiteralPath $hubLog) {
+                $logTail = Get-Content -LiteralPath $hubLog -Tail 150 -Raw -ErrorAction SilentlyContinue
+                if (-not [string]::IsNullOrWhiteSpace($logTail)) {
+                    $portMatches = [regex]::Matches($logTail, "Local:\s+https://127\.0\.0\.1:(?<port>\d+)/")
+                    for ($i = $portMatches.Count - 1; $i -ge 0 -and $i -ge $portMatches.Count - 3; $i--) {
+                        [void]$candidates.Add([pscustomobject]@{
+                            Source = "Process+Log"
+                            Port = $portMatches[$i].Groups["port"].Value
+                            Csrf = $procCsrf
+                        })
+                    }
+                }
+            }
+        }
+    }
+    catch {
+    }
+
+    # 2. Inspect Antigravity Hub logs (legacy fallback)
     $hubLog = Join-Path $env:APPDATA "Antigravity\logs\main.log"
     if (Test-Path -LiteralPath $hubLog) {
-        $log = Get-Content -LiteralPath $hubLog -Raw -ErrorAction Stop
-        $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Local:\s+https://127\.0\.0\.1:(?<port>\d+)/")
-        $added = 0
-        for ($i = $matches.Count - 1; $i -ge 0 -and $added -lt 4; $i--) {
-            [void]$candidates.Add([pscustomobject]@{
-                Source = "Antigravity"
-                Port = $matches[$i].Groups["port"].Value
-                Csrf = $matches[$i].Groups["csrf"].Value
-            })
-            $added++
+        $log = Get-Content -LiteralPath $hubLog -Raw -ErrorAction SilentlyContinue
+        if (-not [string]::IsNullOrWhiteSpace($log)) {
+            $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Local:\s+https://127\.0\.0\.1:(?<port>\d+)/")
+            $added = 0
+            for ($i = $matches.Count - 1; $i -ge 0 -and $added -lt 4; $i--) {
+                [void]$candidates.Add([pscustomobject]@{
+                    Source = "Antigravity Log"
+                    Port = $matches[$i].Groups["port"].Value
+                    Csrf = $matches[$i].Groups["csrf"].Value
+                })
+                $added++
+            }
         }
     }
 
+    # 3. Inspect Antigravity IDE logs
     $ideLogsRoot = Join-Path $env:APPDATA "Antigravity IDE\logs"
     if (Test-Path -LiteralPath $ideLogsRoot) {
         $ideLogs = Get-ChildItem -LiteralPath $ideLogsRoot -Recurse -File -Filter "ls-main.log" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 8
         foreach ($ideLog in $ideLogs) {
-            if ($candidates.Count -ge 12) {
+            if ($candidates.Count -ge 16) {
                 break
             }
             $log = Get-Content -LiteralPath $ideLog.FullName -Raw -ErrorAction SilentlyContinue
@@ -118,7 +166,7 @@ try {
                 continue
             }
             $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Language server listening on random port at (?<port>\d+) for HTTPS")
-            for ($i = $matches.Count - 1; $i -ge 0 -and $candidates.Count -lt 12; $i--) {
+            for ($i = $matches.Count - 1; $i -ge 0 -and $candidates.Count -lt 16; $i--) {
                 [void]$candidates.Add([pscustomobject]@{
                     Source = "Antigravity IDE"
                     Port = $matches[$i].Groups["port"].Value
@@ -129,7 +177,7 @@ try {
     }
 
     if ($candidates.Count -eq 0) {
-        [PSCustomObject]@{ Error = "No Antigravity local service logs found; start Antigravity or Antigravity IDE first" } | ConvertTo-Json -Compress
+        [PSCustomObject]@{ Error = "No Antigravity local service found; start Antigravity or Antigravity IDE first" } | ConvertTo-Json -Compress
         exit
     }
 
@@ -150,7 +198,7 @@ try {
         try {
             $tcp = New-Object System.Net.Sockets.TcpClient
             $connect = $tcp.BeginConnect("127.0.0.1", [int]$candidate.Port, $null, $null)
-            if (-not $connect.AsyncWaitHandle.WaitOne(750, $false)) {
+            if (-not $connect.AsyncWaitHandle.WaitOne(600, $false)) {
                 $tcp.Close()
                 continue
             }
@@ -165,7 +213,10 @@ try {
             $url = "https://127.0.0.1:$($candidate.Port)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
             $headers = @{ "x-codeium-csrf-token" = $candidate.Csrf }
             $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body "{}" -ContentType "application/json" -TimeoutSec 3 -ErrorAction Stop
-            break
+            if ($resp -and $resp.response) {
+                break
+            }
+            $resp = $null
         }
         catch {
             $lastError = $_.Exception.Message
@@ -174,14 +225,17 @@ try {
     }
 
     if (-not $resp) {
-        [PSCustomObject]@{ Error = "Antigravity local service is not running; start Antigravity or Antigravity IDE first" } | ConvertTo-Json -Compress
+        [PSCustomObject]@{ Error = "Antigravity local service is not reachable; start Antigravity or Antigravity IDE first" } | ConvertTo-Json -Compress
         exit
     }
 
     $groups = @($resp.response.groups)
     $geminiGroup = $groups | Where-Object { $_.displayName -eq "Gemini Models" } | Select-Object -First 1
+    if (-not $geminiGroup -and $groups.Count -gt 0) {
+        $geminiGroup = $groups[0]
+    }
     if (-not $geminiGroup) {
-        [PSCustomObject]@{ Error = "Gemini Models quota group not found in Antigravity response" } | ConvertTo-Json -Compress
+        [PSCustomObject]@{ Error = "Quota group not found in Antigravity response" } | ConvertTo-Json -Compress
         exit
     }
 
@@ -846,7 +900,7 @@ function Read-TokenMonitorSettings {
             $migrated = $true
         }
         else {
-            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=3', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=4', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
                 $provider.Command = $defaultGeminiCommand
                 $migrated = $true
             }

@@ -493,6 +493,24 @@ InModuleScope TokenUsage {
             }
         }
 
+        It "Migrates Antigravity quota command from Version 3 to Version 4 automatically" {
+            $tempFile = [System.IO.Path]::GetTempFileName()
+            try {
+                $settings = New-DefaultTokenSettings
+                $ag = @($settings.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
+                $ag['Command'] = "# TokenMonitorAntigravityQuotaCommandVersion=3`nwrite-host 'old'"
+
+                Save-TokenMonitorSettings -Settings $settings -Path $tempFile
+                $loaded = Read-TokenMonitorSettings -Path $tempFile
+
+                $loadedAg = @($loaded.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
+                $loadedAg.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=4'
+            }
+            finally {
+                if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }
+            }
+        }
+
         It "Format-TokenUsageTooltip ignores disabled providers" {
             $snapshot = [pscustomobject]@{
                 Providers = @(
