@@ -80,9 +80,65 @@ function New-ProviderConfig {
     }
 }
 
+function Get-AntigravityDynamicPlan {
+    try {
+        $vscdb = Join-Path $env:APPDATA "Antigravity IDE\User\globalStorage\state.vscdb"
+        if (-not (Test-Path -LiteralPath $vscdb)) { return 'Google AI Pro' }
+        if (-not ('WinSqlite_AG' -as [type])) {
+            $sig = @"
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern int sqlite3_open16(string filename, out System.IntPtr db);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern int sqlite3_prepare16_v2(System.IntPtr db, string zSql, int nByte, out System.IntPtr ppStmt, System.IntPtr pzTail);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern int sqlite3_step(System.IntPtr pStmt);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern System.IntPtr sqlite3_column_text16(System.IntPtr pStmt, int iCol);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern int sqlite3_finalize(System.IntPtr pStmt);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern int sqlite3_close(System.IntPtr db);
+"@
+            Add-Type -MemberDefinition $sig -Name "WinSqlite_AG" -Namespace "Win32" -ErrorAction SilentlyContinue
+        }
+        if ('WinSqlite_AG' -as [type]) {
+            $db = [System.IntPtr]::Zero
+            if ([Win32.WinSqlite_AG]::sqlite3_open16($vscdb, [ref]$db) -eq 0) {
+                $stmt = [System.IntPtr]::Zero
+                $sql = "SELECT value FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.userStatus'"
+                if ([Win32.WinSqlite_AG]::sqlite3_prepare16_v2($db, $sql, -1, [ref]$stmt, [System.IntPtr]::Zero) -eq 0) {
+                    if ([Win32.WinSqlite_AG]::sqlite3_step($stmt) -eq 100) {
+                        $ptr = [Win32.WinSqlite_AG]::sqlite3_column_text16($stmt, 0)
+                        $val = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($ptr)
+                        if ($val) {
+                            $d1 = [Convert]::FromBase64String($val)
+                            $str1 = [System.Text.Encoding]::ASCII.GetString($d1)
+                            $m = [regex]::Match($str1, "ogKi[A-Za-z0-9+/=]{40,}")
+                            if ($m.Success) {
+                                $d2 = [Convert]::FromBase64String($m.Value)
+                                $str2 = [System.Text.Encoding]::UTF8.GetString($d2)
+                                $planM = [regex]::Match($str2, "g1-[a-zA-Z0-9_-]+-tier.*?((?:Google AI|Google)[^\x00-\x1f\x7f-\xff]+)")
+                                if ($planM.Success) {
+                                    [void][Win32.WinSqlite_AG]::sqlite3_finalize($stmt)
+                                    [void][Win32.WinSqlite_AG]::sqlite3_close($db)
+                                    return $planM.Groups[1].Value
+                                }
+                            }
+                        }
+                    }
+                    [void][Win32.WinSqlite_AG]::sqlite3_finalize($stmt)
+                }
+                [void][Win32.WinSqlite_AG]::sqlite3_close($db)
+            }
+        }
+    }
+    catch {}
+    return 'Google AI Pro'
+}
+
 function Get-DefaultAntigravityCommand {
     return @'
-# TokenMonitorAntigravityQuotaCommandVersion=5
+# TokenMonitorAntigravityQuotaCommandVersion=6
 try {
     [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
@@ -254,12 +310,65 @@ try {
         }
     }
 
+    $plan = $null
+    try {
+        $vscdb = Join-Path $env:APPDATA "Antigravity IDE\User\globalStorage\state.vscdb"
+        if (Test-Path -LiteralPath $vscdb) {
+            $sig = @"
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern int sqlite3_open16(string filename, out System.IntPtr db);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern int sqlite3_prepare16_v2(System.IntPtr db, string zSql, int nByte, out System.IntPtr ppStmt, System.IntPtr pzTail);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern int sqlite3_step(System.IntPtr pStmt);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern System.IntPtr sqlite3_column_text16(System.IntPtr pStmt, int iCol);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern int sqlite3_finalize(System.IntPtr pStmt);
+[System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
+public static extern int sqlite3_close(System.IntPtr db);
+"@
+            if (-not ('WinSqlite_AGCmd' -as [type])) {
+                Add-Type -MemberDefinition $sig -Name "WinSqlite_AGCmd" -Namespace "Win32" -ErrorAction SilentlyContinue
+            }
+            if ('WinSqlite_AGCmd' -as [type]) {
+                $db = [System.IntPtr]::Zero
+                if ([Win32.WinSqlite_AGCmd]::sqlite3_open16($vscdb, [ref]$db) -eq 0) {
+                    $stmt = [System.IntPtr]::Zero
+                    $sql = "SELECT value FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.userStatus'"
+                    if ([Win32.WinSqlite_AGCmd]::sqlite3_prepare16_v2($db, $sql, -1, [ref]$stmt, [System.IntPtr]::Zero) -eq 0) {
+                        if ([Win32.WinSqlite_AGCmd]::sqlite3_step($stmt) -eq 100) {
+                            $ptr = [Win32.WinSqlite_AGCmd]::sqlite3_column_text16($stmt, 0)
+                            $val = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($ptr)
+                            if ($val) {
+                                $d1 = [Convert]::FromBase64String($val)
+                                $str1 = [System.Text.Encoding]::ASCII.GetString($d1)
+                                $m = [regex]::Match($str1, "ogKi[A-Za-z0-9+/=]{40,}")
+                                if ($m.Success) {
+                                    $d2 = [Convert]::FromBase64String($m.Value)
+                                    $str2 = [System.Text.Encoding]::UTF8.GetString($d2)
+                                    $planM = [regex]::Match($str2, "g1-[a-zA-Z0-9_-]+-tier.*?((?:Google AI|Google)[^\x00-\x1f\x7f-\xff]+)")
+                                    if ($planM.Success) {
+                                        $plan = $planM.Groups[1].Value
+                                    }
+                                }
+                            }
+                        }
+                        [void][Win32.WinSqlite_AGCmd]::sqlite3_finalize($stmt)
+                    }
+                    [void][Win32.WinSqlite_AGCmd]::sqlite3_close($db)
+                }
+            }
+        }
+    } catch {}
+    if (-not $plan) { $plan = "Google AI Pro" }
+
     [PSCustomObject]@{
         fiveHourRemainingPercent = $fiveRemaining
         weeklyRemainingPercent = $weeklyRemaining
         fiveHourResetAt = $five.resetTime
         weeklyResetAt = $weekly.resetTime
-        plan = "Google AI Pro"
+        plan = $plan
     } | ConvertTo-Json -Compress
 }
 catch {
@@ -934,7 +1043,7 @@ function Read-TokenMonitorSettings {
             $migrated = $true
         }
         else {
-            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=5', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=6', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
                 $provider.Command = $defaultGeminiCommand
                 $migrated = $true
             }
@@ -2148,7 +2257,7 @@ function Get-TokenUsageSnapshot {
                     }
 
                     if ([string]::IsNullOrWhiteSpace($plan)) {
-                        if ($provider.Id -eq 'antigravity') { $plan = 'Google AI Pro' }
+                        if ($provider.Id -eq 'antigravity') { $plan = Get-AntigravityDynamicPlan }
                         elseif ($provider.Id -eq 'codex') { $plan = 'ChatGPT Team' }
                         elseif ($provider.Id -eq 'claude') { $plan = 'Claude Max (20x)' }
                         else { $plan = '-' }
@@ -2177,7 +2286,7 @@ function Get-TokenUsageSnapshot {
                     $plan = $cachedQuota.Plan
                 }
                 if ([string]::IsNullOrWhiteSpace($plan)) {
-                    if ($provider.Id -eq 'antigravity') { $plan = 'Google AI Pro' }
+                    if ($provider.Id -eq 'antigravity') { $plan = Get-AntigravityDynamicPlan }
                     elseif ($provider.Id -eq 'codex') { $plan = 'ChatGPT Team' }
                     elseif ($provider.Id -eq 'claude') { $plan = 'Claude Max (20x)' }
                     else { $plan = '-' }
@@ -2429,7 +2538,7 @@ function Get-TokenUsageSnapshot {
             -WeeklyResetHours $weeklyResetHours
 
         $fallbackPlan = '-'
-        if ($provider.Id -eq 'antigravity') { $fallbackPlan = 'Google AI Pro' }
+        if ($provider.Id -eq 'antigravity') { $fallbackPlan = Get-AntigravityDynamicPlan }
         elseif ($provider.Id -eq 'codex') { $fallbackPlan = 'ChatGPT Team' }
         elseif ($provider.Id -eq 'claude') { $fallbackPlan = 'Claude Max (20x)' }
 
