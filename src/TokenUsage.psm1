@@ -82,7 +82,7 @@ function New-ProviderConfig {
 
 function Get-DefaultAntigravityCommand {
     return @'
-# TokenMonitorAntigravityQuotaCommandVersion=4
+# TokenMonitorAntigravityQuotaCommandVersion=5
 try {
     [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
@@ -259,6 +259,7 @@ try {
         weeklyRemainingPercent = $weeklyRemaining
         fiveHourResetAt = $five.resetTime
         weeklyResetAt = $weekly.resetTime
+        plan = "Google AI Pro"
     } | ConvertTo-Json -Compress
 }
 catch {
@@ -269,7 +270,7 @@ catch {
 
 function Get-DefaultCodexCommand {
     return @'
-# TokenMonitorCodexQuotaCommandVersion=2
+# TokenMonitorCodexQuotaCommandVersion=3
 $authPath = "$env:USERPROFILE\.codex\auth.json"
 if (-not (Test-Path -LiteralPath $authPath)) {
     [PSCustomObject]@{ Error = "No auth.json" } | ConvertTo-Json -Compress
@@ -317,11 +318,25 @@ try {
             }
         }
         
+        $plan = if ($resp.plan_type) {
+            switch ($resp.plan_type.ToString().ToLowerInvariant()) {
+                'team' { 'ChatGPT Team' }
+                'plus' { 'ChatGPT Plus' }
+                'pro' { 'ChatGPT Pro' }
+                'free' { 'ChatGPT Free' }
+                'enterprise' { 'ChatGPT Enterprise' }
+                default { "ChatGPT $($resp.plan_type)" }
+            }
+        } else {
+            'ChatGPT Team'
+        }
+
         [PSCustomObject]@{
             fiveHourUsedPercent = $fiveHourUsedPercent
             weeklyUsedPercent = $weeklyUsedPercent
             fiveHourResetAt = $fiveHourResetAt
             weeklyResetAt = $weeklyResetAt
+            plan = $plan
         } | ConvertTo-Json -Compress
     } else {
         [PSCustomObject]@{ Error = "Empty API response" } | ConvertTo-Json -Compress
@@ -334,7 +349,7 @@ try {
 
 function Get-DefaultClaudeCommand {
     return @'
-# TokenMonitorClaudeQuotaCommandVersion=5
+# TokenMonitorClaudeQuotaCommandVersion=6
 $credsPath = if ($env:CLAUDE_CONFIG_DIR) {
     Join-Path $env:CLAUDE_CONFIG_DIR ".credentials.json"
 } else {
@@ -394,6 +409,24 @@ try {
     $resp = Invoke-ClaudeUsage -Token $token
 
     if ($resp) {
+        $subType = Get-ClaudeOauthProperty -Oauth $oauth -Names @("subscriptionType", "subscription_type")
+        $rateTier = Get-ClaudeOauthProperty -Oauth $oauth -Names @("rateLimitTier", "rate_limit_tier")
+        $plan = if ($rateTier -like '*20x*') {
+            'Claude Max (20x)'
+        } elseif ($rateTier -like '*5x*') {
+            'Claude Max (5x)'
+        } elseif ($subType -eq 'max') {
+            'Claude Max'
+        } elseif ($subType -eq 'pro') {
+            'Claude Pro'
+        } elseif ($subType -eq 'team') {
+            'Claude Team'
+        } elseif ($subType) {
+            "Claude $($subType)"
+        } else {
+            'Claude Max (20x)'
+        }
+
         $f = $resp.five_hour
         $w = $resp.seven_day
         $fReset = $f.resets_at
@@ -407,6 +440,7 @@ try {
             weeklyUsedPercent = $w.utilization
             fiveHourResetAt = $fReset
             weeklyResetAt = $wReset
+            plan = $plan
         } | ConvertTo-Json -Compress
     } else {
         [PSCustomObject]@{ Error = "Empty API response" } | ConvertTo-Json -Compress
@@ -436,7 +470,7 @@ catch {
         if (-not $f -and $u.usage) { $f = $u.usage.five_hour; $w = $u.usage.seven_day }
         $fR = $f.resets_at; if (-not $fR) { $fR = $f.reset_at }
         $wR = $w.resets_at; if (-not $wR) { $wR = $w.reset_at }
-        [PSCustomObject]@{ fiveHourUsedPercent = $f.utilization; weeklyUsedPercent = $w.utilization; fiveHourResetAt = $fR; weeklyResetAt = $wR } | ConvertTo-Json -Compress
+        [PSCustomObject]@{ fiveHourUsedPercent = $f.utilization; weeklyUsedPercent = $w.utilization; fiveHourResetAt = $fR; weeklyResetAt = $wR; plan = 'Claude Max (20x)' } | ConvertTo-Json -Compress
     }
     catch {
         [PSCustomObject]@{ Error = "CLI: $cliError | App: $($_.Exception.Message)" } | ConvertTo-Json -Compress
@@ -900,13 +934,13 @@ function Read-TokenMonitorSettings {
             $migrated = $true
         }
         else {
-            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=4', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=5', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
                 $provider.Command = $defaultGeminiCommand
                 $migrated = $true
             }
             elseif ($provider.Id -eq 'codex' -and
                 ([string]::IsNullOrWhiteSpace($provider.Command) -or
-                 ([string]$provider.Command).IndexOf('TokenMonitorCodexQuotaCommandVersion=2', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+                 ([string]$provider.Command).IndexOf('TokenMonitorCodexQuotaCommandVersion=3', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
                 $provider.Command = $defaultCodexCommand
                 $migrated = $true
             }
@@ -917,7 +951,7 @@ function Read-TokenMonitorSettings {
             elseif ($provider.Id -eq 'claude' -and
                 ([string]$provider.Command).IndexOf('https://api.anthropic.com/api/oauth/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
                 (([string]$provider.Command).IndexOf('fiveHourResetAt', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
-                ([string]$provider.Command).IndexOf('TokenMonitorClaudeQuotaCommandVersion=5', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+                ([string]$provider.Command).IndexOf('TokenMonitorClaudeQuotaCommandVersion=6', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
                 $provider.Command = $defaultClaudeCommand
                 $migrated = $true
             }
@@ -1605,6 +1639,11 @@ function Get-EstimatedProviderQuotaFromCache {
         return $null
     }
 
+    $plan = ''
+    if (Get-Member -InputObject $cached -Name Plan -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        $plan = [string]$cached.Plan
+    }
+
     return [pscustomobject]@{
         ObservedAtUtc = [DateTime]$observedAtUtc
         FiveHourRemainingPercent = $fiveRemaining
@@ -1613,6 +1652,7 @@ function Get-EstimatedProviderQuotaFromCache {
         WeeklyResetAtUtc = $weeklyResetAtUtc
         FiveHourResetHours = Get-ResetHoursFromAt -Value $fiveResetAtUtc -NowUtc $NowUtc
         WeeklyResetHours = Get-ResetHoursFromAt -Value $weeklyResetAtUtc -NowUtc $NowUtc
+        Plan = $plan
     }
 }
 
@@ -1624,7 +1664,8 @@ function Update-ProviderQuotaCache {
         $FiveHourRemainingPercent,
         $WeeklyRemainingPercent,
         $FiveHourResetAt,
-        $WeeklyResetAt
+        $WeeklyResetAt,
+        [string]$Plan = ''
     )
 
     if ($null -eq $FiveHourRemainingPercent -and $null -eq $WeeklyRemainingPercent) {
@@ -1637,6 +1678,7 @@ function Update-ProviderQuotaCache {
         WeeklyRemainingPercent = $WeeklyRemainingPercent
         FiveHourResetAtUtc = ConvertTo-TokenIsoDateTimeString -Value $FiveHourResetAt
         WeeklyResetAtUtc = ConvertTo-TokenIsoDateTimeString -Value $WeeklyResetAt
+        Plan = $Plan
     })
     Save-TokenMonitorQuotaCache -Cache $Cache
 }
@@ -1997,6 +2039,7 @@ function Get-TokenUsageSnapshot {
             $providers.Add([pscustomobject]@{
                 Id = $provider.Id
                 Name = $provider.Name
+                Plan = '-'
                 Enabled = $false
                 FiveHourLimit = [int64]$provider.FiveHourLimit
                 WeeklyLimit = [int64]$provider.WeeklyLimit
@@ -2040,6 +2083,7 @@ function Get-TokenUsageSnapshot {
             $lastVisibleLocal = $null
             $isEstimatedFromCache = $false
             
+            $plan = $null
             $commandStatus = 'Command OK'
             $commandData = Invoke-TokenProviderCommand -Provider $provider
             if ($null -ne $commandData) {
@@ -2048,6 +2092,10 @@ function Get-TokenUsageSnapshot {
                 }
                 else {
                     $lastVisibleLocal = $nowUtc.ToLocalTime()
+                    $commandPlan = Get-PropertyByNames -Object $commandData -Names @('plan', 'Plan', 'tier', 'Tier')
+                    if (-not [string]::IsNullOrWhiteSpace([string]$commandPlan)) {
+                        $plan = [string]$commandPlan
+                    }
                     $commandFiveUsed = ConvertTo-TokenNumber (Get-PropertyByNames -Object $commandData -Names @('fiveHourUsed', 'five_hour_used', 'tokens5h', 'used5h'))
                     $commandWeekUsed = ConvertTo-TokenNumber (Get-PropertyByNames -Object $commandData -Names @('weeklyUsed', 'weekUsed', 'sevenDayUsed', 'seven_day_used', 'tokens7d', 'used7d'))
                     if ($commandFiveUsed -gt 0) {
@@ -2099,6 +2147,13 @@ function Get-TokenUsageSnapshot {
                         $weeklyUsedDisplay = ('{0:N0}% used' -f [double]$commandWeekUsedPercent)
                     }
 
+                    if ([string]::IsNullOrWhiteSpace($plan)) {
+                        if ($provider.Id -eq 'antigravity') { $plan = 'Google AI Pro' }
+                        elseif ($provider.Id -eq 'codex') { $plan = 'ChatGPT Team' }
+                        elseif ($provider.Id -eq 'claude') { $plan = 'Claude Max (20x)' }
+                        else { $plan = '-' }
+                    }
+
                     Update-ProviderQuotaCache `
                             -Cache $quotaCache `
                             -NowUtc $nowUtc `
@@ -2106,7 +2161,8 @@ function Get-TokenUsageSnapshot {
                             -FiveHourRemainingPercent $fiveHourRemainingPercent `
                             -WeeklyRemainingPercent $weeklyRemainingPercent `
                             -FiveHourResetAt $fiveHourResetAtUtc `
-                            -WeeklyResetAt $weeklyResetAtUtc
+                            -WeeklyResetAt $weeklyResetAtUtc `
+                            -Plan $plan
                 }
             }
             else {
@@ -2117,6 +2173,15 @@ function Get-TokenUsageSnapshot {
             $filesCount = 0
             if (-not (Test-TokenProviderStatusOk -Status $commandStatus)) {
                 $cachedQuota = Get-EstimatedProviderQuotaFromCache -Cache $quotaCache -NowUtc $nowUtc -ProviderId $provider.Id
+                if ($null -ne $cachedQuota -and -not [string]::IsNullOrWhiteSpace($cachedQuota.Plan)) {
+                    $plan = $cachedQuota.Plan
+                }
+                if ([string]::IsNullOrWhiteSpace($plan)) {
+                    if ($provider.Id -eq 'antigravity') { $plan = 'Google AI Pro' }
+                    elseif ($provider.Id -eq 'codex') { $plan = 'ChatGPT Team' }
+                    elseif ($provider.Id -eq 'claude') { $plan = 'Claude Max (20x)' }
+                    else { $plan = '-' }
+                }
                 
                 # Scan local logs if ScanRoots are configured for the provider to find potential local rate limit events
                 $files = @()
@@ -2256,6 +2321,7 @@ function Get-TokenUsageSnapshot {
             $providers.Add([pscustomobject]@{
                 Id = $provider.Id
                 Name = $provider.Name
+                Plan = $plan
                 Enabled = $true
                 FiveHourLimit = $fiveLimit
                 WeeklyLimit = $weekLimit
@@ -2362,9 +2428,15 @@ function Get-TokenUsageSnapshot {
             -FiveHourResetHours $fiveHourResetHours `
             -WeeklyResetHours $weeklyResetHours
 
+        $fallbackPlan = '-'
+        if ($provider.Id -eq 'antigravity') { $fallbackPlan = 'Google AI Pro' }
+        elseif ($provider.Id -eq 'codex') { $fallbackPlan = 'ChatGPT Team' }
+        elseif ($provider.Id -eq 'claude') { $fallbackPlan = 'Claude Max (20x)' }
+
         $providers.Add([pscustomobject]@{
             Id = $provider.Id
             Name = $provider.Name
+            Plan = $fallbackPlan
             Enabled = $true
             FiveHourLimit = $fiveLimit
             WeeklyLimit = $weekLimit

@@ -493,7 +493,7 @@ InModuleScope TokenUsage {
             }
         }
 
-        It "Migrates Antigravity quota command from Version 3 to Version 4 automatically" {
+        It "Migrates Antigravity quota command from Version 3 to Version 5 automatically" {
             $tempFile = [System.IO.Path]::GetTempFileName()
             try {
                 $settings = New-DefaultTokenSettings
@@ -504,7 +504,23 @@ InModuleScope TokenUsage {
                 $loaded = Read-TokenMonitorSettings -Path $tempFile
 
                 $loadedAg = @($loaded.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
-                $loadedAg.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=4'
+                $loadedAg.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=5'
+            }
+            finally {
+                if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }
+            }
+        }
+
+        It "Saves and retrieves Plan in quota cache" {
+            $tempFile = [System.IO.Path]::GetTempFileName()
+            try {
+                Mock Get-TokenMonitorQuotaCachePath { $tempFile }
+                $cache = [pscustomobject]@{}
+                $now = [DateTime]::UtcNow
+                Update-ProviderQuotaCache -Cache $cache -NowUtc $now -ProviderId 'antigravity' -FiveHourRemainingPercent 90 -WeeklyRemainingPercent 85 -FiveHourResetAt ($now.AddHours(3)) -WeeklyResetAt ($now.AddDays(5)) -Plan 'Google AI Pro'
+
+                $estimated = Get-EstimatedProviderQuotaFromCache -Cache $cache -NowUtc $now -ProviderId 'antigravity'
+                $estimated.Plan | Should Be 'Google AI Pro'
             }
             finally {
                 if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }

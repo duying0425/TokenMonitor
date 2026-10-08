@@ -60,9 +60,11 @@ function Write-Snapshot {
             $weeklyUsed = $provider.WeeklyUsedDisplay
         }
 
+        $plan = if ($provider.PSObject.Properties['Plan'] -and -not [string]::IsNullOrWhiteSpace($provider.Plan)) { $provider.Plan } else { '-' }
         $health = Format-ProviderHealthCell -Provider $provider
-        $line = '{0}: {1}, 5h {2}/{3} ({4} left, reset {5}), 7d {6}/{7} ({8} left, reset {9}), files {10}, events {11}, {12}' -f `
+        $line = '{0} [{1}]: {2}, 5h {3}/{4} ({5} left, reset {6}), 7d {7}/{8} ({9} left, reset {10}), files {11}, events {12}, {13}' -f `
             $provider.Name,
+            $plan,
             $health,
             $fiveHourUsed,
             (Format-TokenCount $provider.FiveHourLimit),
@@ -533,8 +535,10 @@ function Update-DashboardGrid {
 
     $script:Grid.Rows.Clear()
     foreach ($provider in @($script:Snapshot.Providers)) {
+        $plan = if ($provider.PSObject.Properties['Plan'] -and -not [string]::IsNullOrWhiteSpace($provider.Plan)) { $provider.Plan } else { '-' }
         [void]$script:Grid.Rows.Add(
             $provider.Name,
+            $plan,
             (Format-Percent $provider.FiveHourRemainingPercent),
             (Format-GuiResetHours -Value $provider.FiveHourResetHours -Snapshot $script:Snapshot),
             (Format-Percent $provider.WeeklyRemainingPercent),
@@ -647,9 +651,9 @@ function Show-Dashboard {
     $form = New-Object System.Windows.Forms.Form
     $form.Text = 'TokenMonitor'
     $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
-    $form.Size = New-UiSize 1150 420
+    $form.Size = New-UiSize 1180 420
     $form.StartPosition = 'CenterScreen'
-    $form.MinimumSize = New-UiSize 950 320
+    $form.MinimumSize = New-UiSize 980 320
     Style-ModernForm -Form $form
 
     $panel = New-Object System.Windows.Forms.Panel
@@ -709,6 +713,7 @@ function Show-Dashboard {
 
     foreach ($column in @(
         @('Provider', 'Provider', 'AllCells', 'MiddleLeft'),
+        @('Plan', 'Plan', 'AllCells', 'MiddleLeft'),
         @('FiveHour', '5h quota', 'AllCells', 'MiddleRight'),
         @('FiveHourReset', '5h reset', 'AllCells', 'MiddleRight'),
         @('Weekly', '7d quota', 'AllCells', 'MiddleRight'),
