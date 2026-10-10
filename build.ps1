@@ -79,7 +79,7 @@ $compileArgs = @{
     noConsole = $true
     title = 'TokenMonitor'
     product = 'TokenMonitor'
-    version = '1.5.2'
+    version = '1.5.3'
 }
 
 if ($null -ne $iconPath -and (Test-Path -LiteralPath $iconPath)) {

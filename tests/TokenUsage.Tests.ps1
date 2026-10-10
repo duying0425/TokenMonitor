@@ -493,7 +493,7 @@ InModuleScope TokenUsage {
             }
         }
 
-        It "Migrates Antigravity quota command from Version 3 to Version 6 automatically" {
+        It "Migrates Antigravity quota command from Version 3 to Version 9 automatically" {
             $tempFile = [System.IO.Path]::GetTempFileName()
             try {
                 $settings = New-DefaultTokenSettings
@@ -504,23 +504,53 @@ InModuleScope TokenUsage {
                 $loaded = Read-TokenMonitorSettings -Path $tempFile
 
                 $loadedAg = @($loaded.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
-                $loadedAg.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=6'
+                $loadedAg.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=9'
             }
             finally {
                 if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }
             }
         }
 
-        It "Saves and retrieves Plan in quota cache" {
+        It "Migrates Claude quota command from Version 6 to Version 8 automatically" {
+            $tempFile = [System.IO.Path]::GetTempFileName()
+            try {
+                $settings = New-DefaultTokenSettings
+                $cl = @($settings.Providers) | Where-Object { $_.Id -eq 'claude' } | Select-Object -First 1
+                $cl['Command'] = "# TokenMonitorClaudeQuotaCommandVersion=6`nhttps://api.anthropic.com/api/oauth/usage`nfiveHourResetAt`nwrite-host 'old'"
+
+                Save-TokenMonitorSettings -Settings $settings -Path $tempFile
+                $loaded = Read-TokenMonitorSettings -Path $tempFile
+
+                $loadedCl = @($loaded.Providers) | Where-Object { $_.Id -eq 'claude' } | Select-Object -First 1
+                $loadedCl.Command | Should Match 'TokenMonitorClaudeQuotaCommandVersion=8'
+            }
+            finally {
+                if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }
+            }
+        }
+
+        It "Saves and retrieves Plan and ExtraQuotas in quota cache" {
             $tempFile = [System.IO.Path]::GetTempFileName()
             try {
                 Mock Get-TokenMonitorQuotaCachePath { $tempFile }
                 $cache = [pscustomobject]@{}
                 $now = [DateTime]::UtcNow
-                Update-ProviderQuotaCache -Cache $cache -NowUtc $now -ProviderId 'antigravity' -FiveHourRemainingPercent 90 -WeeklyRemainingPercent 85 -FiveHourResetAt ($now.AddHours(3)) -WeeklyResetAt ($now.AddDays(5)) -Plan 'Google AI Pro'
+                $extra = @(
+                    [pscustomobject]@{
+                        Name = 'Claude & GPT'
+                        Plan = 'Google AI Pro'
+                        FiveHourRemainingPercent = 100.0
+                        WeeklyRemainingPercent = 100.0
+                        FiveHourResetAtUtc = ($now.AddHours(2))
+                        WeeklyResetAtUtc = ($now.AddDays(7))
+                    }
+                )
+                Update-ProviderQuotaCache -Cache $cache -NowUtc $now -ProviderId 'antigravity' -FiveHourRemainingPercent 90 -WeeklyRemainingPercent 85 -FiveHourResetAt ($now.AddHours(3)) -WeeklyResetAt ($now.AddDays(5)) -Plan 'Google AI Pro' -ExtraQuotas $extra
 
                 $estimated = Get-EstimatedProviderQuotaFromCache -Cache $cache -NowUtc $now -ProviderId 'antigravity'
                 $estimated.Plan | Should Be 'Google AI Pro'
+                $estimated.ExtraQuotas.Count | Should Be 1
+                $estimated.ExtraQuotas[0].Name | Should Be 'Claude & GPT'
             }
             finally {
                 if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }

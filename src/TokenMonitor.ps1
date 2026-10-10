@@ -78,6 +78,23 @@ function Write-Snapshot {
             $provider.Events,
             $provider.Status
         Write-Output $line
+
+        if ($provider.PSObject.Properties['Children'] -and $null -ne $provider.Children) {
+            foreach ($child in @($provider.Children)) {
+                $childPlan = if ($child.PSObject.Properties['Plan'] -and -not [string]::IsNullOrWhiteSpace($child.Plan)) { $child.Plan } else { $plan }
+                $child5h = if ($null -ne $child.FiveHourRemainingPercent) { Format-Percent $child.FiveHourRemainingPercent } else { '-' }
+                $child7d = if ($null -ne $child.WeeklyRemainingPercent) { Format-Percent $child.WeeklyRemainingPercent } else { '-' }
+                $childLine = '  └ {0} [{1}]: 5h ({2} left, reset {3}), 7d ({4} left, reset {5}), {6}' -f `
+                    $child.Name,
+                    $childPlan,
+                    $child5h,
+                    (Format-ResetHours $child.FiveHourResetHours),
+                    $child7d,
+                    (Format-ResetHours $child.WeeklyResetHours),
+                    $child.Status
+                Write-Output $childLine
+            }
+        }
     }
 }
 
@@ -552,6 +569,37 @@ function Update-DashboardGrid {
         $row.DefaultCellStyle.BackColor = Get-HealthStateBackColor -HealthState $provider.HealthState
         $row.DefaultCellStyle.SelectionBackColor = Get-HealthStateBackColor -HealthState $provider.HealthState
         $row.DefaultCellStyle.SelectionForeColor = Get-HealthStateColor -HealthState $provider.HealthState
+
+        if ($provider.PSObject.Properties['Children'] -and $null -ne $provider.Children) {
+            foreach ($child in @($provider.Children)) {
+                $childName = "  └ $($child.Name)"
+                $childPlan = if ($child.PSObject.Properties['Plan'] -and -not [string]::IsNullOrWhiteSpace($child.Plan)) { $child.Plan } else { $plan }
+                $childFivePercent = if ($null -ne $child.FiveHourRemainingPercent) { Format-Percent $child.FiveHourRemainingPercent } else { '-' }
+                $childFiveReset = if ($null -ne $child.FiveHourResetHours) { Format-GuiResetHours -Value $child.FiveHourResetHours -Snapshot $script:Snapshot } else { '-' }
+                $childWeeklyPercent = if ($null -ne $child.WeeklyRemainingPercent) { Format-Percent $child.WeeklyRemainingPercent } else { '-' }
+                $childWeeklyReset = if ($null -ne $child.WeeklyResetHours) { Format-GuiResetHours -Value $child.WeeklyResetHours -Snapshot $script:Snapshot -IsWeekly } else { '-' }
+                $childDate = if ($null -ne $child.LastEventLocal) { Format-DateCell $child.LastEventLocal } else { Format-DateCell $provider.LastEventLocal }
+                $childStatus = if (-not [string]::IsNullOrWhiteSpace($child.Status)) { $child.Status } else { $provider.Status }
+
+                [void]$script:Grid.Rows.Add(
+                    $childName,
+                    $childPlan,
+                    $childFivePercent,
+                    $childFiveReset,
+                    $childWeeklyPercent,
+                    $childWeeklyReset,
+                    $childDate,
+                    $childStatus
+                )
+
+                $childRow = $script:Grid.Rows[$script:Grid.Rows.Count - 1]
+                $childHealthState = if ($child.PSObject.Properties['HealthState'] -and $child.HealthState) { $child.HealthState } else { $provider.HealthState }
+                $childRow.DefaultCellStyle.ForeColor = Get-HealthStateColor -HealthState $childHealthState
+                $childRow.DefaultCellStyle.BackColor = Get-HealthStateBackColor -HealthState $childHealthState
+                $childRow.DefaultCellStyle.SelectionBackColor = Get-HealthStateBackColor -HealthState $childHealthState
+                $childRow.DefaultCellStyle.SelectionForeColor = Get-HealthStateColor -HealthState $childHealthState
+            }
+        }
     }
 
     if ($null -ne $script:StatusLabel) {

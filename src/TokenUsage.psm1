@@ -138,7 +138,7 @@ public static extern int sqlite3_close(System.IntPtr db);
 
 function Get-DefaultAntigravityCommand {
     return @'
-# TokenMonitorAntigravityQuotaCommandVersion=6
+# TokenMonitorAntigravityQuotaCommandVersion=9
 try {
     [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
@@ -362,14 +362,52 @@ public static extern int sqlite3_close(System.IntPtr db);
         }
     } catch {}
     if (-not $plan) { $plan = "Google AI Pro" }
+    $extraQuotas = New-Object System.Collections.Generic.List[object]
+    $otherGroups = @($groups) | Where-Object { $_ -ne $geminiGroup }
+    foreach ($grp in $otherGroups) {
+        $wBucket = @($grp.buckets) | Where-Object { $_.window -eq "weekly" -or $_.bucketId -like "*weekly*" } | Select-Object -First 1
+        $fBucket = @($grp.buckets) | Where-Object { $_.window -eq "5h" -or $_.bucketId -like "*5h*" } | Select-Object -First 1
+        $wRem = $null
+        $fRem = $null
+        if ($wBucket -and $null -ne $wBucket.remainingFraction) {
+            $wRem = [Math]::Max(0.0, [Math]::Min(100.0, [Math]::Round([double]$wBucket.remainingFraction * 100.0, 1)))
+        }
+        if ($fBucket -and $null -ne $fBucket.remainingFraction) {
+            $fRem = [Math]::Max(0.0, [Math]::Min(100.0, [Math]::Round([double]$fBucket.remainingFraction * 100.0, 1)))
+            if ($fBucket.disabled) { $fRem = 0.0 }
+        }
+        $displayName = $grp.displayName
+        if ($displayName -eq "Claude and GPT models") {
+            $displayName = "Claude & GPT"
+        }
+        $fResetTime = $null
+        if ($fBucket) { $fResetTime = [string]$fBucket.resetTime }
+        $wResetTime = $null
+        if ($wBucket) { $wResetTime = [string]$wBucket.resetTime }
+        [void]$extraQuotas.Add([PSCustomObject]@{
+            name = $displayName
+            fiveHourRemainingPercent = $fRem
+            weeklyRemainingPercent = $wRem
+            fiveHourResetAt = $fResetTime
+            weeklyResetAt = $wResetTime
+            plan = $plan
+        })
+    }
+
+    $fiveResetTime = $null
+    if ($five) { $fiveResetTime = [string]$five.resetTime }
+    $weeklyResetTime = $null
+    if ($weekly) { $weeklyResetTime = [string]$weekly.resetTime }
+    $extraArray = @($extraQuotas.ToArray())
 
     [PSCustomObject]@{
         fiveHourRemainingPercent = $fiveRemaining
         weeklyRemainingPercent = $weeklyRemaining
-        fiveHourResetAt = $five.resetTime
-        weeklyResetAt = $weekly.resetTime
+        fiveHourResetAt = $fiveResetTime
+        weeklyResetAt = $weeklyResetTime
         plan = $plan
-    } | ConvertTo-Json -Compress
+        extraQuotas = $extraArray
+    } | ConvertTo-Json -Compress -Depth 5
 }
 catch {
     [PSCustomObject]@{ Error = $_.Exception.Message } | ConvertTo-Json -Compress
@@ -458,7 +496,7 @@ try {
 
 function Get-DefaultClaudeCommand {
     return @'
-# TokenMonitorClaudeQuotaCommandVersion=6
+# TokenMonitorClaudeQuotaCommandVersion=8
 $credsPath = if ($env:CLAUDE_CONFIG_DIR) {
     Join-Path $env:CLAUDE_CONFIG_DIR ".credentials.json"
 } else {
@@ -544,13 +582,51 @@ try {
         $wReset = $w.resets_at
         if (-not $wReset) { $wReset = $w.reset_at }
         if (-not $wReset) { $wReset = $w.resetsAt }
+        $extraQuotas = New-Object System.Collections.Generic.List[object]
+        if ($resp.limits) {
+            $scopedLimits = @($resp.limits) | Where-Object {
+                $_.scope -and $_.scope.model -and -not [string]::IsNullOrWhiteSpace($_.scope.model.display_name)
+            }
+            $grouped = $scopedLimits | Group-Object { $_.scope.model.display_name }
+            foreach ($g in $grouped) {
+                $mName = $g.Name
+                $fLimit = @($g.Group) | Where-Object { $_.group -eq 'session' -or $_.kind -like '*session*' -or $_.kind -like '*5h*' } | Select-Object -First 1
+                $wLimit = @($g.Group) | Where-Object { $_.group -eq 'weekly' -or $_.kind -like '*week*' } | Select-Object -First 1
+                if (-not $wLimit -and @($g.Group).Count -gt 0) { $wLimit = $g.Group[0] }
+
+                $fRem = $null
+                $fR = $null
+                if ($fLimit -and $null -ne $fLimit.percent) {
+                    $fRem = [Math]::Max(0.0, [Math]::Round(100.0 - [double]$fLimit.percent, 1))
+                    $fR = if ($fLimit.resets_at) { $fLimit.resets_at } else { $fLimit.reset_at }
+                }
+
+                $wRem = $null
+                $wR = $null
+                if ($wLimit -and $null -ne $wLimit.percent) {
+                    $wRem = [Math]::Max(0.0, [Math]::Round(100.0 - [double]$wLimit.percent, 1))
+                    $wR = if ($wLimit.resets_at) { $wLimit.resets_at } else { $wLimit.reset_at }
+                }
+
+                [void]$extraQuotas.Add([PSCustomObject]@{
+                    name = $mName
+                    fiveHourRemainingPercent = $fRem
+                    weeklyRemainingPercent = $wRem
+                    fiveHourResetAt = $fR
+                    weeklyResetAt = $wR
+                    plan = $plan
+                })
+            }
+        }
+        $extraArray = @($extraQuotas.ToArray())
         [PSCustomObject]@{
             fiveHourUsedPercent = $f.utilization
             weeklyUsedPercent = $w.utilization
             fiveHourResetAt = $fReset
             weeklyResetAt = $wReset
             plan = $plan
-        } | ConvertTo-Json -Compress
+            extraQuotas = $extraArray
+        } | ConvertTo-Json -Compress -Depth 5
     } else {
         [PSCustomObject]@{ Error = "Empty API response" } | ConvertTo-Json -Compress
     }
@@ -579,7 +655,35 @@ catch {
         if (-not $f -and $u.usage) { $f = $u.usage.five_hour; $w = $u.usage.seven_day }
         $fR = $f.resets_at; if (-not $fR) { $fR = $f.reset_at }
         $wR = $w.resets_at; if (-not $wR) { $wR = $w.reset_at }
-        [PSCustomObject]@{ fiveHourUsedPercent = $f.utilization; weeklyUsedPercent = $w.utilization; fiveHourResetAt = $fR; weeklyResetAt = $wR; plan = 'Claude Max (20x)' } | ConvertTo-Json -Compress
+
+        $extraQuotas = New-Object System.Collections.Generic.List[object]
+        if ($u.limits) {
+            $scopedLimits = @($u.limits) | Where-Object {
+                $_.scope -and $_.scope.model -and -not [string]::IsNullOrWhiteSpace($_.scope.model.display_name)
+            }
+            $grouped = $scopedLimits | Group-Object { $_.scope.model.display_name }
+            foreach ($g in $grouped) {
+                $mName = $g.Name
+                $wLimit = @($g.Group) | Where-Object { $_.group -eq 'weekly' -or $_.kind -like '*week*' } | Select-Object -First 1
+                if (-not $wLimit -and @($g.Group).Count -gt 0) { $wLimit = $g.Group[0] }
+                $wRem = $null
+                $wR = $null
+                if ($wLimit -and $null -ne $wLimit.percent) {
+                    $wRem = [Math]::Max(0.0, [Math]::Round(100.0 - [double]$wLimit.percent, 1))
+                    $wR = if ($wLimit.resets_at) { $wLimit.resets_at } else { $wLimit.reset_at }
+                }
+                [void]$extraQuotas.Add([PSCustomObject]@{
+                    name = $mName
+                    fiveHourRemainingPercent = $null
+                    weeklyRemainingPercent = $wRem
+                    fiveHourResetAt = $null
+                    weeklyResetAt = $wR
+                    plan = 'Claude Max (20x)'
+                })
+            }
+        }
+        $extraArray = @($extraQuotas.ToArray())
+        [PSCustomObject]@{ fiveHourUsedPercent = $f.utilization; weeklyUsedPercent = $w.utilization; fiveHourResetAt = $fR; weeklyResetAt = $wR; plan = 'Claude Max (20x)'; extraQuotas = $extraArray } | ConvertTo-Json -Compress -Depth 5
     }
     catch {
         [PSCustomObject]@{ Error = "CLI: $cliError | App: $($_.Exception.Message)" } | ConvertTo-Json -Compress
@@ -1043,7 +1147,7 @@ function Read-TokenMonitorSettings {
             $migrated = $true
         }
         else {
-            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=6', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=9', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
                 $provider.Command = $defaultGeminiCommand
                 $migrated = $true
             }
@@ -1060,7 +1164,7 @@ function Read-TokenMonitorSettings {
             elseif ($provider.Id -eq 'claude' -and
                 ([string]$provider.Command).IndexOf('https://api.anthropic.com/api/oauth/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
                 (([string]$provider.Command).IndexOf('fiveHourResetAt', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
-                ([string]$provider.Command).IndexOf('TokenMonitorClaudeQuotaCommandVersion=6', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+                ([string]$provider.Command).IndexOf('TokenMonitorClaudeQuotaCommandVersion=8', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
                 $provider.Command = $defaultClaudeCommand
                 $migrated = $true
             }
@@ -1752,6 +1856,10 @@ function Get-EstimatedProviderQuotaFromCache {
     if (Get-Member -InputObject $cached -Name Plan -MemberType NoteProperty -ErrorAction SilentlyContinue) {
         $plan = [string]$cached.Plan
     }
+    $extraQuotas = @()
+    if (Get-Member -InputObject $cached -Name ExtraQuotas -MemberType NoteProperty -ErrorAction SilentlyContinue) {
+        $extraQuotas = @($cached.ExtraQuotas)
+    }
 
     return [pscustomobject]@{
         ObservedAtUtc = [DateTime]$observedAtUtc
@@ -1762,6 +1870,7 @@ function Get-EstimatedProviderQuotaFromCache {
         FiveHourResetHours = Get-ResetHoursFromAt -Value $fiveResetAtUtc -NowUtc $NowUtc
         WeeklyResetHours = Get-ResetHoursFromAt -Value $weeklyResetAtUtc -NowUtc $NowUtc
         Plan = $plan
+        ExtraQuotas = $extraQuotas
     }
 }
 
@@ -1774,21 +1883,27 @@ function Update-ProviderQuotaCache {
         $WeeklyRemainingPercent,
         $FiveHourResetAt,
         $WeeklyResetAt,
-        [string]$Plan = ''
+        [string]$Plan = '',
+        $ExtraQuotas = $null
     )
 
     if ($null -eq $FiveHourRemainingPercent -and $null -eq $WeeklyRemainingPercent) {
         return
     }
 
-    Set-TokenMonitorCacheProvider -Cache $Cache -ProviderId ${ProviderId} -Value ([pscustomobject]@{
+    $entry = [ordered]@{
         ObservedAtUtc = $NowUtc.ToString('o')
         FiveHourRemainingPercent = $FiveHourRemainingPercent
         WeeklyRemainingPercent = $WeeklyRemainingPercent
         FiveHourResetAtUtc = ConvertTo-TokenIsoDateTimeString -Value $FiveHourResetAt
         WeeklyResetAtUtc = ConvertTo-TokenIsoDateTimeString -Value $WeeklyResetAt
         Plan = $Plan
-    })
+    }
+    if ($null -ne $ExtraQuotas) {
+        $entry['ExtraQuotas'] = $ExtraQuotas
+    }
+
+    Set-TokenMonitorCacheProvider -Cache $Cache -ProviderId ${ProviderId} -Value ([pscustomobject]$entry)
     Save-TokenMonitorQuotaCache -Cache $Cache
 }
 
@@ -2078,10 +2193,12 @@ function Invoke-TokenProviderCommand {
         $timeoutSeconds = [Math]::Max(1, [int]$Provider.CommandTimeoutSeconds)
     }
 
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $tempScript = Join-Path ([System.IO.Path]::GetTempPath()) ("tm_cmd_" + [Guid]::NewGuid().ToString("N") + ".ps1")
+    [System.IO.File]::WriteAllText($tempScript, $command, [System.Text.Encoding]::UTF8)
+
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'powershell.exe'
-    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$tempScript`""
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.UseShellExecute = $false
@@ -2113,6 +2230,9 @@ function Invoke-TokenProviderCommand {
     finally {
         if ($null -ne $process) {
             $process.Dispose()
+        }
+        if (Test-Path -LiteralPath $tempScript) {
+            try { Remove-Item -LiteralPath $tempScript -Force -ErrorAction SilentlyContinue } catch {}
         }
     }
 }
@@ -2149,6 +2269,7 @@ function Get-TokenUsageSnapshot {
                 Id = $provider.Id
                 Name = $provider.Name
                 Plan = '-'
+                Children = @()
                 Enabled = $false
                 FiveHourLimit = [int64]$provider.FiveHourLimit
                 WeeklyLimit = [int64]$provider.WeeklyLimit
@@ -2193,6 +2314,7 @@ function Get-TokenUsageSnapshot {
             $isEstimatedFromCache = $false
             
             $plan = $null
+            $children = New-Object System.Collections.Generic.List[object]
             $commandStatus = 'Command OK'
             $commandData = Invoke-TokenProviderCommand -Provider $provider
             if ($null -ne $commandData) {
@@ -2263,6 +2385,60 @@ function Get-TokenUsageSnapshot {
                         else { $plan = '-' }
                     }
 
+                    $rawExtras = Get-PropertyByNames -Object $commandData -Names @('extraQuotas', 'extra_quotas', 'children', 'subQuotas')
+                    if ($null -ne $rawExtras) {
+                        foreach ($extra in @($rawExtras)) {
+                            $extraName = [string](Get-PropertyByNames -Object $extra -Names @('name', 'displayName', 'model'))
+                            if ([string]::IsNullOrWhiteSpace($extraName)) { continue }
+
+                            $extraPlan = [string](Get-PropertyByNames -Object $extra -Names @('plan', 'planType'))
+                            if ([string]::IsNullOrWhiteSpace($extraPlan)) { $extraPlan = $plan }
+
+                            $e5Rem = ConvertTo-TokenDoubleOrNull (Get-PropertyByNames -Object $extra -Names @('fiveHourRemainingPercent', 'five_hour_remaining_percent', 'remaining5hPercent'))
+                            $e7Rem = ConvertTo-TokenDoubleOrNull (Get-PropertyByNames -Object $extra -Names @('weeklyRemainingPercent', 'weekly_remaining_percent', 'remaining7dPercent'))
+                            $e5Used = ConvertTo-TokenDoubleOrNull (Get-PropertyByNames -Object $extra -Names @('fiveHourUsedPercent', 'five_hour_used_percent'))
+                            $e7Used = ConvertTo-TokenDoubleOrNull (Get-PropertyByNames -Object $extra -Names @('weeklyUsedPercent', 'weekly_used_percent'))
+
+                            if ($null -eq $e5Rem -and $null -ne $e5Used) {
+                                $e5Rem = [Math]::Max(0.0, [Math]::Round(100.0 - [double]$e5Used, 1))
+                            }
+                            if ($null -eq $e7Rem -and $null -ne $e7Used) {
+                                $e7Rem = [Math]::Max(0.0, [Math]::Round(100.0 - [double]$e7Used, 1))
+                            }
+
+                            $e5ResetAt = ConvertTo-TokenDateTime (Get-PropertyByNames -Object $extra -Names @('fiveHourResetAt', 'fiveHourResetAtUtc', 'five_hour_reset_at', 'reset5hAt'))
+                            $e7ResetAt = ConvertTo-TokenDateTime (Get-PropertyByNames -Object $extra -Names @('weeklyResetAt', 'weeklyResetAtUtc', 'weekly_reset_at', 'reset7dAt'))
+                            $e5ResetHours = Get-ResetHoursFromAt -Value $e5ResetAt -NowUtc $nowUtc
+                            $e7ResetHours = Get-ResetHoursFromAt -Value $e7ResetAt -NowUtc $nowUtc
+
+                            $extraHealth = Get-ProviderTokenHealth `
+                                -Enabled $true `
+                                -Status 'Online' `
+                                -FiveHourRemainingPercent $e5Rem `
+                                -WeeklyRemainingPercent $e7Rem `
+                                -FiveHourResetHours $e5ResetHours `
+                                -WeeklyResetHours $e7ResetHours
+
+                            [void]$children.Add([pscustomobject]@{
+                                Name = $extraName
+                                Plan = $extraPlan
+                                FiveHourRemainingPercent = $e5Rem
+                                WeeklyRemainingPercent = $e7Rem
+                                FiveHourResetHours = $e5ResetHours
+                                WeeklyResetHours = $e7ResetHours
+                                FiveHourResetAtUtc = $e5ResetAt
+                                WeeklyResetAtUtc = $e7ResetAt
+                                Status = 'Online'
+                                HealthState = $extraHealth.State
+                                HealthText = $extraHealth.Text
+                                HealthPercent = $extraHealth.Percent
+                                HealthWindow = $extraHealth.Window
+                                HealthConfidence = $extraHealth.Confidence
+                                LastEventLocal = $lastVisibleLocal
+                            })
+                        }
+                    }
+
                     Update-ProviderQuotaCache `
                             -Cache $quotaCache `
                             -NowUtc $nowUtc `
@@ -2271,7 +2447,8 @@ function Get-TokenUsageSnapshot {
                             -WeeklyRemainingPercent $weeklyRemainingPercent `
                             -FiveHourResetAt $fiveHourResetAtUtc `
                             -WeeklyResetAt $weeklyResetAtUtc `
-                            -Plan $plan
+                            -Plan $plan `
+                            -ExtraQuotas @($children.ToArray())
                 }
             }
             else {
@@ -2290,6 +2467,58 @@ function Get-TokenUsageSnapshot {
                     elseif ($provider.Id -eq 'codex') { $plan = 'ChatGPT Team' }
                     elseif ($provider.Id -eq 'claude') { $plan = 'Claude Max (20x)' }
                     else { $plan = '-' }
+                }
+
+                if ($null -ne $cachedQuota -and $cachedQuota.ExtraQuotas) {
+                    foreach ($extra in @($cachedQuota.ExtraQuotas)) {
+                        $extraName = [string](Get-PropertyByNames -Object $extra -Names @('Name', 'name'))
+                        if ([string]::IsNullOrWhiteSpace($extraName)) { continue }
+                        $extraPlan = [string](Get-PropertyByNames -Object $extra -Names @('Plan', 'plan'))
+                        if ([string]::IsNullOrWhiteSpace($extraPlan)) { $extraPlan = $plan }
+
+                        $e5ResetAt = ConvertTo-TokenDateTime (Get-PropertyByNames -Object $extra -Names @('FiveHourResetAtUtc', 'fiveHourResetAtUtc'))
+                        $e7ResetAt = ConvertTo-TokenDateTime (Get-PropertyByNames -Object $extra -Names @('WeeklyResetAtUtc', 'weeklyResetAtUtc'))
+                        $e5Rem = ConvertTo-TokenDoubleOrNull (Get-PropertyByNames -Object $extra -Names @('FiveHourRemainingPercent', 'fiveHourRemainingPercent'))
+                        $e7Rem = ConvertTo-TokenDoubleOrNull (Get-PropertyByNames -Object $extra -Names @('WeeklyRemainingPercent', 'weeklyRemainingPercent'))
+
+                        if ($null -ne $e5ResetAt -and ([DateTime]$e5ResetAt) -le $nowUtc) {
+                            $e5Rem = 100.0
+                            $e5ResetAt = $nowUtc.AddHours(5)
+                        }
+                        if ($null -ne $e7ResetAt -and ([DateTime]$e7ResetAt) -le $nowUtc) {
+                            $e7Rem = 100.0
+                            $e7ResetAt = $nowUtc.AddHours(168)
+                        }
+
+                        $e5ResetHours = Get-ResetHoursFromAt -Value $e5ResetAt -NowUtc $nowUtc
+                        $e7ResetHours = Get-ResetHoursFromAt -Value $e7ResetAt -NowUtc $nowUtc
+
+                        $extraHealth = Get-ProviderTokenHealth `
+                            -Enabled $true `
+                            -Status 'Cached' `
+                            -FiveHourRemainingPercent $e5Rem `
+                            -WeeklyRemainingPercent $e7Rem `
+                            -FiveHourResetHours $e5ResetHours `
+                            -WeeklyResetHours $e7ResetHours
+
+                        [void]$children.Add([pscustomobject]@{
+                            Name = $extraName
+                            Plan = $extraPlan
+                            FiveHourRemainingPercent = $e5Rem
+                            WeeklyRemainingPercent = $e7Rem
+                            FiveHourResetHours = $e5ResetHours
+                            WeeklyResetHours = $e7ResetHours
+                            FiveHourResetAtUtc = $e5ResetAt
+                            WeeklyResetAtUtc = $e7ResetAt
+                            Status = 'Cached'
+                            HealthState = $extraHealth.State
+                            HealthText = $extraHealth.Text
+                            HealthPercent = $extraHealth.Percent
+                            HealthWindow = $extraHealth.Window
+                            HealthConfidence = $extraHealth.Confidence
+                            LastEventLocal = $lastVisibleLocal
+                        })
+                    }
                 }
                 
                 # Scan local logs if ScanRoots are configured for the provider to find potential local rate limit events
@@ -2431,6 +2660,7 @@ function Get-TokenUsageSnapshot {
                 Id = $provider.Id
                 Name = $provider.Name
                 Plan = $plan
+                Children = @($children.ToArray())
                 Enabled = $true
                 FiveHourLimit = $fiveLimit
                 WeeklyLimit = $weekLimit
@@ -2546,6 +2776,7 @@ function Get-TokenUsageSnapshot {
             Id = $provider.Id
             Name = $provider.Name
             Plan = $fallbackPlan
+            Children = @()
             Enabled = $true
             FiveHourLimit = $fiveLimit
             WeeklyLimit = $weekLimit
