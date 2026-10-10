@@ -552,7 +552,7 @@ try {
         throw "OAuth token is expired"
     }
 
-    # 直接请求，如果失败或401则直接报错进入catch
+    # Direct request; throw if failed or 401 to enter catch
     $resp = Invoke-ClaudeUsage -Token $token
 
     if ($resp) {

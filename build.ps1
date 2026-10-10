@@ -45,8 +45,9 @@ Write-Host "Reading source files..."
 $monitorScriptPath = Join-Path $srcDir 'TokenMonitor.ps1'
 $usageModulePath = Join-Path $srcDir 'TokenUsage.psm1'
 
-$monitorContent = Get-Content -LiteralPath $monitorScriptPath -Raw
-$usageContent = Get-Content -LiteralPath $usageModulePath -Raw
+$utf8Encoding = New-Object System.Text.UTF8Encoding($true)
+$monitorContent = [System.IO.File]::ReadAllText($monitorScriptPath, [System.Text.Encoding]::UTF8)
+$usageContent = [System.IO.File]::ReadAllText($usageModulePath, [System.Text.Encoding]::UTF8)
 
 # 4. Merge content
 Write-Host "Merging TokenUsage.psm1 into TokenMonitor.ps1..."
@@ -67,7 +68,7 @@ if ($monitorContent -match $importPattern) {
 }
 
 $tempMergedPath = Join-Path $srcDir 'TokenMonitor.merged.ps1'
-$mergedContent | Set-Content -LiteralPath $tempMergedPath -Encoding UTF8
+[System.IO.File]::WriteAllText($tempMergedPath, $mergedContent, $utf8Encoding)
 
 # 5. Compile using ps2exe
 Write-Host "Compiling standalone executable using ps2exe..."
@@ -79,7 +80,7 @@ $compileArgs = @{
     noConsole = $true
     title = 'TokenMonitor'
     product = 'TokenMonitor'
-    version = '1.5.3'
+    version = '1.5.4'
 }
 
 if ($null -ne $iconPath -and (Test-Path -LiteralPath $iconPath)) {

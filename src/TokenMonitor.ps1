@@ -84,14 +84,15 @@ function Write-Snapshot {
                 $childPlan = if ($child.PSObject.Properties['Plan'] -and -not [string]::IsNullOrWhiteSpace($child.Plan)) { $child.Plan } else { $plan }
                 $child5h = if ($null -ne $child.FiveHourRemainingPercent) { Format-Percent $child.FiveHourRemainingPercent } else { '-' }
                 $child7d = if ($null -ne $child.WeeklyRemainingPercent) { Format-Percent $child.WeeklyRemainingPercent } else { '-' }
-                $childLine = '  └ {0} [{1}]: 5h ({2} left, reset {3}), 7d ({4} left, reset {5}), {6}' -f `
+                $childLine = ('  {0} {1} [{2}]: 5h ({3} left, reset {4}), 7d ({5} left, reset {6}), {7}' -f `
+                    [char]0x2514,
                     $child.Name,
                     $childPlan,
                     $child5h,
                     (Format-ResetHours $child.FiveHourResetHours),
                     $child7d,
                     (Format-ResetHours $child.WeeklyResetHours),
-                    $child.Status
+                    $child.Status)
                 Write-Output $childLine
             }
         }
@@ -572,7 +573,7 @@ function Update-DashboardGrid {
 
         if ($provider.PSObject.Properties['Children'] -and $null -ne $provider.Children) {
             foreach ($child in @($provider.Children)) {
-                $childName = "  └ $($child.Name)"
+                $childName = '  ' + [char]0x2514 + ' ' + $child.Name
                 $childPlan = if ($child.PSObject.Properties['Plan'] -and -not [string]::IsNullOrWhiteSpace($child.Plan)) { $child.Plan } else { $plan }
                 $childFivePercent = if ($null -ne $child.FiveHourRemainingPercent) { Format-Percent $child.FiveHourRemainingPercent } else { '-' }
                 $childFiveReset = if ($null -ne $child.FiveHourResetHours) { Format-GuiResetHours -Value $child.FiveHourResetHours -Snapshot $script:Snapshot } else { '-' }
