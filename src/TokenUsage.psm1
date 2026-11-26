@@ -138,49 +138,103 @@ public static extern int sqlite3_close(System.IntPtr db);
 
 function Get-DefaultAntigravityCommand {
     return @'
-# TokenMonitorAntigravityQuotaCommandVersion=9
+# TokenMonitorAntigravityQuotaCommandVersion=10
 try {
     [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 
-    $candidates = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
 
-    # 1. Inspect running language_server processes directly (fastest and most reliable for modern Antigravity versions)
+    function Test-AntigravityCandidate {
+        param($Candidate)
+
+        if (-not $Candidate -or [string]::IsNullOrWhiteSpace([string]$Candidate.Port) -or [string]::IsNullOrWhiteSpace([string]$Candidate.Csrf)) {
+            return $null
+        }
+        $key = "$($Candidate.Port)|$($Candidate.Csrf)"
+        if ($seen.ContainsKey($key)) {
+            return $null
+        }
+        $seen[$key] = $true
+
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        try {
+            $connect = $tcp.BeginConnect("127.0.0.1", [int]$Candidate.Port, $null, $null)
+            if (-not $connect.AsyncWaitHandle.WaitOne(600, $false)) {
+                return $null
+            }
+            try {
+                $tcp.EndConnect($connect)
+            }
+            finally {
+                $connect.AsyncWaitHandle.Close()
+            }
+        }
+        catch {
+            return $null
+        }
+        finally {
+            $tcp.Close()
+        }
+
+        try {
+            $url = "https://127.0.0.1:$($Candidate.Port)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+            $headers = @{ "x-codeium-csrf-token" = $Candidate.Csrf }
+            $r = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body "{}" -ContentType "application/json" -TimeoutSec 3 -ErrorAction Stop
+            if ($r -and $r.response) {
+                return $r
+            }
+        }
+        catch {
+        }
+        return $null
+    }
+
+    $resp = $null
+    $activeCandidate = $null
+
+    # 1. Inspect Antigravity daemon discovery files (~/.gemini/antigravity/daemon/*.json) for live language_server processes
     try {
-        $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -like "*language_server*" -and $_.CommandLine -like "*--csrf_token*" }
-        foreach ($p in $procs) {
-            $cmd = $p.CommandLine
-            $csrfMatch = [regex]::Match($cmd, "--csrf_token\s+([0-9a-fA-F-]+)")
-            if (-not $csrfMatch.Success) {
-                continue
+        $daemonDir = Join-Path $env:USERPROFILE ".gemini\antigravity\daemon"
+        if (Test-Path -LiteralPath $daemonDir) {
+            $liveLsPids = @{}
+            foreach ($lsProc in (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like "*language_server*" })) {
+                $liveLsPids[[int]$lsProc.Id] = $true
             }
-            $procCsrf = $csrfMatch.Groups[1].Value
-
-            # Collect active listen ports from this process
-            $tcpConns = Get-NetTCPConnection -OwningProcess $p.ProcessId -State Listen -ErrorAction SilentlyContinue
-            foreach ($conn in $tcpConns) {
-                if ($conn.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::', '::1')) {
-                    [void]$candidates.Add([pscustomobject]@{
-                        Source = "Process"
-                        Port = [string]$conn.LocalPort
-                        Csrf = $procCsrf
-                    })
-                }
-            }
-
-            # Also associate with recent ports logged in Antigravity main.log
-            $hubLog = Join-Path $env:APPDATA "Antigravity\logs\main.log"
-            if (Test-Path -LiteralPath $hubLog) {
-                $logTail = Get-Content -LiteralPath $hubLog -Tail 150 -Raw -ErrorAction SilentlyContinue
-                if (-not [string]::IsNullOrWhiteSpace($logTail)) {
-                    $portMatches = [regex]::Matches($logTail, "Local:\s+https://127\.0\.0\.1:(?<port>\d+)/")
-                    for ($i = $portMatches.Count - 1; $i -ge 0 -and $i -ge $portMatches.Count - 3; $i--) {
-                        [void]$candidates.Add([pscustomobject]@{
-                            Source = "Process+Log"
-                            Port = $portMatches[$i].Groups["port"].Value
-                            Csrf = $procCsrf
-                        })
+            if ($liveLsPids.Count -gt 0) {
+                $daemonFiles = Get-ChildItem -LiteralPath $daemonDir -File -Filter "*.json" -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending
+                foreach ($df in $daemonFiles) {
+                    try {
+                        $info = Get-Content -LiteralPath $df.FullName -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                        if (-not $info) { continue }
+                        $pidVal = 0
+                        if ($info.PSObject.Properties['pid'] -and $null -ne $info.pid) {
+                            [void][int]::TryParse([string]$info.pid, [ref]$pidVal)
+                        }
+                        if ($pidVal -le 0 -or -not $liveLsPids.ContainsKey($pidVal)) {
+                            continue
+                        }
+                        $portVal = 0
+                        if ($info.PSObject.Properties['httpsPort'] -and $null -ne $info.httpsPort) {
+                            [void][int]::TryParse([string]$info.httpsPort, [ref]$portVal)
+                        }
+                        $csrfVal = if ($info.PSObject.Properties['csrfToken']) { [string]$info.csrfToken } else { '' }
+                        if ($portVal -le 0 -or [string]::IsNullOrWhiteSpace($csrfVal)) {
+                            continue
+                        }
+                        $cand = [pscustomobject]@{
+                            Source = "Daemon"
+                            Port = [string]$portVal
+                            Csrf = $csrfVal
+                        }
+                        $resp = Test-AntigravityCandidate -Candidate $cand
+                        if ($resp) {
+                            $activeCandidate = $cand
+                            break
+                        }
+                    }
+                    catch {
                     }
                 }
             }
@@ -189,95 +243,104 @@ try {
     catch {
     }
 
-    # 2. Inspect Antigravity Hub logs (legacy fallback)
-    $hubLog = Join-Path $env:APPDATA "Antigravity\logs\main.log"
-    if (Test-Path -LiteralPath $hubLog) {
-        $log = Get-Content -LiteralPath $hubLog -Raw -ErrorAction SilentlyContinue
-        if (-not [string]::IsNullOrWhiteSpace($log)) {
-            $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Local:\s+https://127\.0\.0\.1:(?<port>\d+)/")
-            $added = 0
-            for ($i = $matches.Count - 1; $i -ge 0 -and $added -lt 4; $i--) {
-                [void]$candidates.Add([pscustomobject]@{
-                    Source = "Antigravity Log"
-                    Port = $matches[$i].Groups["port"].Value
-                    Csrf = $matches[$i].Groups["csrf"].Value
-                })
-                $added++
-            }
-        }
-    }
+    # 2. Fallback: Inspect running language_server processes directly (--csrf_token in command line) and legacy logs
+    if (-not $resp) {
+        $legacyCandidates = New-Object System.Collections.Generic.List[object]
 
-    # 3. Inspect Antigravity IDE logs
-    $ideLogsRoot = Join-Path $env:APPDATA "Antigravity IDE\logs"
-    if (Test-Path -LiteralPath $ideLogsRoot) {
-        $ideLogs = Get-ChildItem -LiteralPath $ideLogsRoot -Recurse -File -Filter "ls-main.log" -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 8
-        foreach ($ideLog in $ideLogs) {
-            if ($candidates.Count -ge 16) {
-                break
-            }
-            $log = Get-Content -LiteralPath $ideLog.FullName -Raw -ErrorAction SilentlyContinue
-            if ([string]::IsNullOrWhiteSpace($log)) {
-                continue
-            }
-            $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Language server listening on random port at (?<port>\d+) for HTTPS")
-            for ($i = $matches.Count - 1; $i -ge 0 -and $candidates.Count -lt 16; $i--) {
-                [void]$candidates.Add([pscustomobject]@{
-                    Source = "Antigravity IDE"
-                    Port = $matches[$i].Groups["port"].Value
-                    Csrf = $matches[$i].Groups["csrf"].Value
-                })
-            }
-        }
-    }
-
-    if ($candidates.Count -eq 0) {
-        [PSCustomObject]@{ Error = "No Antigravity local service found; start Antigravity or Antigravity IDE first" } | ConvertTo-Json -Compress
-        exit
-    }
-
-    $uniqueCandidates = New-Object System.Collections.Generic.List[object]
-    $seen = @{}
-    foreach ($candidate in $candidates) {
-        $key = "$($candidate.Port)|$($candidate.Csrf)"
-        if (-not $seen.ContainsKey($key)) {
-            $seen[$key] = $true
-            [void]$uniqueCandidates.Add($candidate)
-        }
-    }
-    $candidates = $uniqueCandidates
-
-    $resp = $null
-    $lastError = $null
-    foreach ($candidate in $candidates) {
         try {
-            $tcp = New-Object System.Net.Sockets.TcpClient
-            $connect = $tcp.BeginConnect("127.0.0.1", [int]$candidate.Port, $null, $null)
-            if (-not $connect.AsyncWaitHandle.WaitOne(600, $false)) {
-                $tcp.Close()
-                continue
-            }
-            try {
-                $tcp.EndConnect($connect)
-            }
-            finally {
-                $connect.AsyncWaitHandle.Close()
-                $tcp.Close()
-            }
+            $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like "*language_server*" -and $_.CommandLine -like "*--csrf_token*" }
+            foreach ($p in $procs) {
+                $cmd = $p.CommandLine
+                $csrfMatch = [regex]::Match($cmd, "--csrf_token\s+([0-9a-fA-F-]+)")
+                if (-not $csrfMatch.Success) {
+                    continue
+                }
+                $procCsrf = $csrfMatch.Groups[1].Value
 
-            $url = "https://127.0.0.1:$($candidate.Port)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
-            $headers = @{ "x-codeium-csrf-token" = $candidate.Csrf }
-            $resp = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body "{}" -ContentType "application/json" -TimeoutSec 3 -ErrorAction Stop
-            if ($resp -and $resp.response) {
-                break
+                $tcpConns = Get-NetTCPConnection -OwningProcess $p.ProcessId -State Listen -ErrorAction SilentlyContinue
+                foreach ($conn in $tcpConns) {
+                    if ($conn.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::', '::1')) {
+                        [void]$legacyCandidates.Add([pscustomobject]@{
+                            Source = "Process"
+                            Port = [string]$conn.LocalPort
+                            Csrf = $procCsrf
+                        })
+                    }
+                }
+
+                $hubLog = Join-Path $env:APPDATA "Antigravity\logs\main.log"
+                if (Test-Path -LiteralPath $hubLog) {
+                    $logTail = Get-Content -LiteralPath $hubLog -Tail 150 -Raw -ErrorAction SilentlyContinue
+                    if (-not [string]::IsNullOrWhiteSpace($logTail)) {
+                        $portMatches = [regex]::Matches($logTail, "Local:\s+https://127\.0\.0\.1:(?<port>\d+)/")
+                        for ($i = $portMatches.Count - 1; $i -ge 0 -and $i -ge $portMatches.Count - 3; $i--) {
+                            [void]$legacyCandidates.Add([pscustomobject]@{
+                                Source = "Process+Log"
+                                Port = $portMatches[$i].Groups["port"].Value
+                                Csrf = $procCsrf
+                            })
+                        }
+                    }
+                }
             }
-            $resp = $null
         }
         catch {
-            $lastError = $_.Exception.Message
-            $resp = $null
         }
+
+        $hubLog = Join-Path $env:APPDATA "Antigravity\logs\main.log"
+        if (Test-Path -LiteralPath $hubLog) {
+            $log = Get-Content -LiteralPath $hubLog -Raw -ErrorAction SilentlyContinue
+            if (-not [string]::IsNullOrWhiteSpace($log)) {
+                $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Local:\s+https://127\.0\.0\.1:(?<port>\d+)/")
+                $added = 0
+                for ($i = $matches.Count - 1; $i -ge 0 -and $added -lt 4; $i--) {
+                    [void]$legacyCandidates.Add([pscustomobject]@{
+                        Source = "Antigravity Log"
+                        Port = $matches[$i].Groups["port"].Value
+                        Csrf = $matches[$i].Groups["csrf"].Value
+                    })
+                    $added++
+                }
+            }
+        }
+
+        $ideLogsRoot = Join-Path $env:APPDATA "Antigravity IDE\logs"
+        if (Test-Path -LiteralPath $ideLogsRoot) {
+            $ideLogs = Get-ChildItem -LiteralPath $ideLogsRoot -Recurse -File -Filter "ls-main.log" -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 8
+            foreach ($ideLog in $ideLogs) {
+                if ($legacyCandidates.Count -ge 16) {
+                    break
+                }
+                $log = Get-Content -LiteralPath $ideLog.FullName -Raw -ErrorAction SilentlyContinue
+                if ([string]::IsNullOrWhiteSpace($log)) {
+                    continue
+                }
+                $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Language server listening on random port at (?<port>\d+) for HTTPS")
+                for ($i = $matches.Count - 1; $i -ge 0 -and $legacyCandidates.Count -lt 16; $i--) {
+                    [void]$legacyCandidates.Add([pscustomobject]@{
+                        Source = "Antigravity IDE"
+                        Port = $matches[$i].Groups["port"].Value
+                        Csrf = $matches[$i].Groups["csrf"].Value
+                    })
+                }
+            }
+        }
+
+        foreach ($cand in $legacyCandidates) {
+            $resp = Test-AntigravityCandidate -Candidate $cand
+            if ($resp) {
+                $activeCandidate = $cand
+                break
+            }
+        }
+    }
+
+    if ($seen.Count -eq 0) {
+        [PSCustomObject]@{ Error = "No Antigravity local service found; start Antigravity or Antigravity IDE first" } | ConvertTo-Json -Compress
+        exit
     }
 
     if (-not $resp) {
@@ -312,9 +375,26 @@ try {
 
     $plan = $null
     try {
-        $vscdb = Join-Path $env:APPDATA "Antigravity IDE\User\globalStorage\state.vscdb"
-        if (Test-Path -LiteralPath $vscdb) {
-            $sig = @"
+        if ($activeCandidate) {
+            $statusUrl = "https://127.0.0.1:$($activeCandidate.Port)/exa.language_server_pb.LanguageServerService/GetUserStatus"
+            $statusHeaders = @{ "x-codeium-csrf-token" = $activeCandidate.Csrf }
+            $statusResp = Invoke-RestMethod -Uri $statusUrl -Method Post -Headers $statusHeaders -Body "{}" -ContentType "application/json" -TimeoutSec 2 -ErrorAction Stop
+            if ($statusResp -and $statusResp.userStatus) {
+                if ($statusResp.userStatus.userTier -and -not [string]::IsNullOrWhiteSpace([string]$statusResp.userStatus.userTier.name)) {
+                    $plan = [string]$statusResp.userStatus.userTier.name
+                }
+                elseif ($statusResp.userStatus.planStatus -and $statusResp.userStatus.planStatus.planInfo -and -not [string]::IsNullOrWhiteSpace([string]$statusResp.userStatus.planStatus.planInfo.planName)) {
+                    $plan = [string]$statusResp.userStatus.planStatus.planInfo.planName
+                }
+            }
+        }
+    } catch {}
+
+    if (-not $plan) {
+        try {
+            $vscdb = Join-Path $env:APPDATA "Antigravity IDE\User\globalStorage\state.vscdb"
+            if (Test-Path -LiteralPath $vscdb) {
+                $sig = @"
 [System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
 public static extern int sqlite3_open16(string filename, out System.IntPtr db);
 [System.Runtime.InteropServices.DllImport("winsqlite3.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
@@ -328,39 +408,40 @@ public static extern int sqlite3_finalize(System.IntPtr pStmt);
 [System.Runtime.InteropServices.DllImport("winsqlite3.dll")]
 public static extern int sqlite3_close(System.IntPtr db);
 "@
-            if (-not ('WinSqlite_AGCmd' -as [type])) {
-                Add-Type -MemberDefinition $sig -Name "WinSqlite_AGCmd" -Namespace "Win32" -ErrorAction SilentlyContinue
-            }
-            if ('WinSqlite_AGCmd' -as [type]) {
-                $db = [System.IntPtr]::Zero
-                if ([Win32.WinSqlite_AGCmd]::sqlite3_open16($vscdb, [ref]$db) -eq 0) {
-                    $stmt = [System.IntPtr]::Zero
-                    $sql = "SELECT value FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.userStatus'"
-                    if ([Win32.WinSqlite_AGCmd]::sqlite3_prepare16_v2($db, $sql, -1, [ref]$stmt, [System.IntPtr]::Zero) -eq 0) {
-                        if ([Win32.WinSqlite_AGCmd]::sqlite3_step($stmt) -eq 100) {
-                            $ptr = [Win32.WinSqlite_AGCmd]::sqlite3_column_text16($stmt, 0)
-                            $val = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($ptr)
-                            if ($val) {
-                                $d1 = [Convert]::FromBase64String($val)
-                                $str1 = [System.Text.Encoding]::ASCII.GetString($d1)
-                                $m = [regex]::Match($str1, "ogKi[A-Za-z0-9+/=]{40,}")
-                                if ($m.Success) {
-                                    $d2 = [Convert]::FromBase64String($m.Value)
-                                    $str2 = [System.Text.Encoding]::UTF8.GetString($d2)
-                                    $planM = [regex]::Match($str2, "g1-[a-zA-Z0-9_-]+-tier.*?((?:Google AI|Google)[^\x00-\x1f\x7f-\xff]+)")
-                                    if ($planM.Success) {
-                                        $plan = $planM.Groups[1].Value
+                if (-not ('WinSqlite_AGCmd' -as [type])) {
+                    Add-Type -MemberDefinition $sig -Name "WinSqlite_AGCmd" -Namespace "Win32" -ErrorAction SilentlyContinue
+                }
+                if ('WinSqlite_AGCmd' -as [type]) {
+                    $db = [System.IntPtr]::Zero
+                    if ([Win32.WinSqlite_AGCmd]::sqlite3_open16($vscdb, [ref]$db) -eq 0) {
+                        $stmt = [System.IntPtr]::Zero
+                        $sql = "SELECT value FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.userStatus'"
+                        if ([Win32.WinSqlite_AGCmd]::sqlite3_prepare16_v2($db, $sql, -1, [ref]$stmt, [System.IntPtr]::Zero) -eq 0) {
+                            if ([Win32.WinSqlite_AGCmd]::sqlite3_step($stmt) -eq 100) {
+                                $ptr = [Win32.WinSqlite_AGCmd]::sqlite3_column_text16($stmt, 0)
+                                $val = [System.Runtime.InteropServices.Marshal]::PtrToStringUni($ptr)
+                                if ($val) {
+                                    $d1 = [Convert]::FromBase64String($val)
+                                    $str1 = [System.Text.Encoding]::ASCII.GetString($d1)
+                                    $m = [regex]::Match($str1, "ogKi[A-Za-z0-9+/=]{40,}")
+                                    if ($m.Success) {
+                                        $d2 = [Convert]::FromBase64String($m.Value)
+                                        $str2 = [System.Text.Encoding]::UTF8.GetString($d2)
+                                        $planM = [regex]::Match($str2, "g1-[a-zA-Z0-9_-]+-tier.*?((?:Google AI|Google)[^\x00-\x1f\x7f-\xff]+)")
+                                        if ($planM.Success) {
+                                            $plan = $planM.Groups[1].Value
+                                        }
                                     }
                                 }
                             }
+                            [void][Win32.WinSqlite_AGCmd]::sqlite3_finalize($stmt)
                         }
-                        [void][Win32.WinSqlite_AGCmd]::sqlite3_finalize($stmt)
+                        [void][Win32.WinSqlite_AGCmd]::sqlite3_close($db)
                     }
-                    [void][Win32.WinSqlite_AGCmd]::sqlite3_close($db)
                 }
             }
-        }
-    } catch {}
+        } catch {}
+    }
     if (-not $plan) { $plan = "Google AI Pro" }
     $extraQuotas = New-Object System.Collections.Generic.List[object]
     $otherGroups = @($groups) | Where-Object { $_ -ne $geminiGroup }
@@ -496,12 +577,15 @@ try {
 
 function Get-DefaultClaudeCommand {
     return @'
-# TokenMonitorClaudeQuotaCommandVersion=8
-$credsPath = if ($env:CLAUDE_CONFIG_DIR) {
-    Join-Path $env:CLAUDE_CONFIG_DIR ".credentials.json"
+# TokenMonitorClaudeQuotaCommandVersion=9
+[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+
+$claudeDir = if ($env:CLAUDE_CONFIG_DIR) {
+    $env:CLAUDE_CONFIG_DIR
 } else {
-    Join-Path $env:USERPROFILE ".claude\.credentials.json"
+    Join-Path $env:USERPROFILE ".claude"
 }
+$credsPath = Join-Path $claudeDir ".credentials.json"
 
 if (-not (Test-Path -LiteralPath $credsPath)) {
     throw "No .credentials.json"
@@ -518,20 +602,242 @@ function Get-ClaudeOauthProperty {
     return $null
 }
 
+function Get-ClaudePlanName {
+    param($Oauth)
+
+    if (-not $Oauth) { return 'Claude Max (20x)' }
+    $subType = Get-ClaudeOauthProperty -Oauth $Oauth -Names @("subscriptionType", "subscription_type")
+    $rateTier = Get-ClaudeOauthProperty -Oauth $Oauth -Names @("rateLimitTier", "rate_limit_tier")
+    if ($rateTier -like '*20x*') { return 'Claude Max (20x)' }
+    if ($rateTier -like '*5x*') { return 'Claude Max (5x)' }
+    if ($subType -eq 'max') { return 'Claude Max' }
+    if ($subType -eq 'pro') { return 'Claude Pro' }
+    if ($subType -eq 'team') { return 'Claude Team' }
+    if ($subType) { return "Claude $($subType)" }
+    return 'Claude Max (20x)'
+}
+
+function Read-ClaudeCredentials {
+    $raw = [System.IO.File]::ReadAllText($credsPath, [System.Text.Encoding]::UTF8)
+    return ($raw | ConvertFrom-Json)
+}
+
+function Save-ClaudeCredentialsCas {
+    param(
+        [Parameter(Mandatory = $true)][string]$PostedRefreshToken,
+        [Parameter(Mandatory = $true)]$TokenResponse,
+        [Parameter(Mandatory = $true)][int64]$NowMs
+    )
+
+    $latestCreds = Read-ClaudeCredentials
+    if (-not $latestCreds -or -not $latestCreds.claudeAiOauth) {
+        return $null
+    }
+    $latestOauth = $latestCreds.claudeAiOauth
+    $diskRefresh = [string](Get-ClaudeOauthProperty -Oauth $latestOauth -Names @("refreshToken", "refresh_token"))
+    if (-not [string]::IsNullOrWhiteSpace($diskRefresh) -and $diskRefresh -ne $PostedRefreshToken) {
+        # Another process (e.g. Claude CLI) rotated credentials concurrently; adopt disk state without overwriting.
+        return $latestOauth
+    }
+
+    $expiresInSec = 0.0
+    if ($TokenResponse.PSObject.Properties['expires_in'] -and $null -ne $TokenResponse.expires_in) {
+        [void][double]::TryParse([string]$TokenResponse.expires_in, [Globalization.NumberStyles]::Any, [Globalization.CultureInfo]::InvariantCulture, [ref]$expiresInSec)
+    }
+    $newExpiresAt = if ($expiresInSec -gt 0) { [int64]($NowMs + ($expiresInSec * 1000.0)) } else { 0L }
+    $newRefresh = if ($TokenResponse.PSObject.Properties['refresh_token'] -and -not [string]::IsNullOrWhiteSpace([string]$TokenResponse.refresh_token)) {
+        [string]$TokenResponse.refresh_token
+    } else {
+        $PostedRefreshToken
+    }
+
+    if ($latestOauth.PSObject.Properties['accessToken']) { $latestOauth.accessToken = [string]$TokenResponse.access_token }
+    elseif ($latestOauth.PSObject.Properties['access_token']) { $latestOauth.access_token = [string]$TokenResponse.access_token }
+    else { $latestOauth | Add-Member -NotePropertyName accessToken -NotePropertyValue ([string]$TokenResponse.access_token) }
+
+    if ($latestOauth.PSObject.Properties['refreshToken']) { $latestOauth.refreshToken = $newRefresh }
+    elseif ($latestOauth.PSObject.Properties['refresh_token']) { $latestOauth.refresh_token = $newRefresh }
+    else { $latestOauth | Add-Member -NotePropertyName refreshToken -NotePropertyValue $newRefresh }
+
+    if ($newExpiresAt -gt 0) {
+        if ($latestOauth.PSObject.Properties['expiresAt']) { $latestOauth.expiresAt = $newExpiresAt }
+        elseif ($latestOauth.PSObject.Properties['expires_at']) { $latestOauth.expires_at = $newExpiresAt }
+        else { $latestOauth | Add-Member -NotePropertyName expiresAt -NotePropertyValue $newExpiresAt }
+    }
+
+    if ($TokenResponse.PSObject.Properties['refresh_token_expires_in'] -and $null -ne $TokenResponse.refresh_token_expires_in) {
+        $rtExpSec = 0.0
+        if ([double]::TryParse([string]$TokenResponse.refresh_token_expires_in, [Globalization.NumberStyles]::Any, [Globalization.CultureInfo]::InvariantCulture, [ref]$rtExpSec) -and $rtExpSec -gt 0) {
+            $newRtExp = [int64]($NowMs + ($rtExpSec * 1000.0))
+            if ($latestOauth.PSObject.Properties['refreshTokenExpiresAt']) { $latestOauth.refreshTokenExpiresAt = $newRtExp }
+            elseif ($latestOauth.PSObject.Properties['refresh_token_expires_at']) { $latestOauth.refresh_token_expires_at = $newRtExp }
+            else { $latestOauth | Add-Member -NotePropertyName refreshTokenExpiresAt -NotePropertyValue $newRtExp }
+        }
+    }
+
+    if ($TokenResponse.PSObject.Properties['scope'] -and -not [string]::IsNullOrWhiteSpace([string]$TokenResponse.scope)) {
+        $newScopes = @(([string]$TokenResponse.scope).Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
+        if ($latestOauth.PSObject.Properties['scopes']) { $latestOauth.scopes = $newScopes }
+        else { $latestOauth | Add-Member -NotePropertyName scopes -NotePropertyValue $newScopes }
+    }
+
+    $outJson = $latestCreds | ConvertTo-Json -Compress -Depth 10
+    $tmpPath = Join-Path $claudeDir (".credentials.tm_" + [Guid]::NewGuid().ToString("N") + ".tmp")
+    try {
+        [System.IO.File]::WriteAllText($tmpPath, $outJson, (New-Object System.Text.UTF8Encoding($false)))
+        try {
+            [System.IO.File]::Replace($tmpPath, $credsPath, $null, $true)
+        }
+        catch {
+            [System.IO.File]::Copy($tmpPath, $credsPath, $true)
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $tmpPath) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $latestOauth
+}
+
+function Invoke-ClaudeOauthRefresh {
+    param(
+        [string]$PreviousAccessToken,
+        [switch]$ForceRefresh
+    )
+
+    $mutex = New-Object System.Threading.Mutex($false, "Local\TokenMonitor_ClaudeOAuthRefresh")
+    $acquired = $false
+    try {
+        try {
+            $acquired = $mutex.WaitOne(5000)
+        }
+        catch [System.Threading.AbandonedMutexException] {
+            $acquired = $true
+        }
+        if (-not $acquired) {
+            throw "Timed out waiting for OAuth refresh mutex"
+        }
+
+        # Wait briefly if Claude CLI is actively holding its own refresh lock.
+        $cliLockDir = Join-Path $claudeDir ".oauth_refresh.lock"
+        for ($i = 0; $i -lt 4 -and (Test-Path -LiteralPath $cliLockDir); $i++) {
+            Start-Sleep -Milliseconds 500
+        }
+
+        $credsNow = Read-ClaudeCredentials
+        $oauthNow = if ($credsNow) { $credsNow.claudeAiOauth } else { $null }
+        if (-not $oauthNow) {
+            throw "No claudeAiOauth credentials"
+        }
+
+        $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $diskAccess = [string](Get-ClaudeOauthProperty -Oauth $oauthNow -Names @("accessToken", "access_token"))
+        $diskExp = [int64]0
+        $diskExpVal = Get-ClaudeOauthProperty -Oauth $oauthNow -Names @("expiresAt", "expires_at")
+        if ($diskExpVal) { [void][int64]::TryParse([string]$diskExpVal, [ref]$diskExp) }
+
+        if (-not [string]::IsNullOrWhiteSpace($diskAccess)) {
+            if ($diskAccess -ne $PreviousAccessToken -and ($diskExp -le 0 -or $diskExp -gt $nowMs)) {
+                return $oauthNow
+            }
+            if (-not $ForceRefresh -and $diskExp -gt $nowMs) {
+                return $oauthNow
+            }
+        }
+
+        $refreshToken = [string](Get-ClaudeOauthProperty -Oauth $oauthNow -Names @("refreshToken", "refresh_token"))
+        if ([string]::IsNullOrWhiteSpace($refreshToken)) {
+            throw "OAuth token is expired (no refreshToken)"
+        }
+        $rtExp = [int64]0
+        $rtExpVal = Get-ClaudeOauthProperty -Oauth $oauthNow -Names @("refreshTokenExpiresAt", "refresh_token_expires_at")
+        if ($rtExpVal) { [void][int64]::TryParse([string]$rtExpVal, [ref]$rtExp) }
+        if ($rtExp -gt 0 -and $rtExp -le $nowMs) {
+            throw "OAuth refresh token is expired"
+        }
+
+        $clientId = [string](Get-ClaudeOauthProperty -Oauth $oauthNow -Names @("clientId", "client_id"))
+        if ([string]::IsNullOrWhiteSpace($clientId)) {
+            $clientId = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+        }
+        $scopesRaw = Get-ClaudeOauthProperty -Oauth $oauthNow -Names @("scopes", "scope")
+        $scopeStr = if ($scopesRaw -is [string]) {
+            $scopesRaw
+        } elseif ($null -ne $scopesRaw) {
+            (@($scopesRaw) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }) -join ' '
+        } else {
+            ""
+        }
+
+        $bodyObj = [ordered]@{
+            grant_type = "refresh_token"
+            refresh_token = $refreshToken
+            client_id = $clientId
+        }
+        if (-not [string]::IsNullOrWhiteSpace($scopeStr)) {
+            $bodyObj["scope"] = $scopeStr
+        }
+
+        $refreshHeaders = @{
+            "User-Agent" = "axios/1.15.2"
+            "Accept" = "application/json"
+        }
+
+        try {
+            $tokenResp = Invoke-RestMethod -Uri "https://platform.claude.com/v1/oauth/token" -Method Post -Headers $refreshHeaders -ContentType "application/json" -Body ($bodyObj | ConvertTo-Json -Compress) -TimeoutSec 8 -ErrorAction Stop
+        }
+        catch {
+            # Recover gracefully if Claude CLI rotated the token concurrently right before our request.
+            $afterCreds = $null
+            try { $afterCreds = Read-ClaudeCredentials } catch {}
+            $afterOauth = if ($afterCreds) { $afterCreds.claudeAiOauth } else { $null }
+            if ($afterOauth) {
+                $afterAccess = [string](Get-ClaudeOauthProperty -Oauth $afterOauth -Names @("accessToken", "access_token"))
+                $afterExp = [int64]0
+                $afterExpVal = Get-ClaudeOauthProperty -Oauth $afterOauth -Names @("expiresAt", "expires_at")
+                if ($afterExpVal) { [void][int64]::TryParse([string]$afterExpVal, [ref]$afterExp) }
+                $afterNowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                if (-not [string]::IsNullOrWhiteSpace($afterAccess) -and $afterAccess -ne $PreviousAccessToken -and ($afterExp -le 0 -or $afterExp -gt $afterNowMs)) {
+                    return $afterOauth
+                }
+            }
+            throw
+        }
+
+        if (-not $tokenResp -or [string]::IsNullOrWhiteSpace([string]$tokenResp.access_token)) {
+            throw "OAuth refresh response missing access_token"
+        }
+
+        $savedOauth = Save-ClaudeCredentialsCas -PostedRefreshToken $refreshToken -TokenResponse $tokenResp -NowMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+        if ($savedOauth) {
+            return $savedOauth
+        }
+        return $oauthNow
+    }
+    finally {
+        if ($acquired) {
+            try { $mutex.ReleaseMutex() } catch {}
+        }
+        $mutex.Dispose()
+    }
+}
+
 function Invoke-ClaudeUsage {
     param([string]$Token)
 
     $headers = @{
         Authorization = "Bearer $Token"
-        "User-Agent" = "claude-code/2.1.186"
+        "User-Agent" = "claude-code/2.1.331"
         "anthropic-beta" = "oauth-2025-04-20"
     }
 
-    return Invoke-RestMethod -Uri "https://api.anthropic.com/api/oauth/usage" -Headers $headers -ErrorAction Stop
+    return Invoke-RestMethod -Uri "https://api.anthropic.com/api/oauth/usage" -Headers $headers -TimeoutSec 8 -ErrorAction Stop
 }
 
+$oauth = $null
 try {
-    $creds = Get-Content -LiteralPath $credsPath -Raw | ConvertFrom-Json
+    $creds = Read-ClaudeCredentials
     $oauth = $creds.claudeAiOauth
     if (-not $oauth) {
         throw "No claudeAiOauth credentials"
@@ -548,31 +854,33 @@ try {
     if (-not $token) {
         throw "OAuth token is missing"
     }
-    if ($expiresAt -gt 0 -and $expiresAt -lt $nowMs) {
-        throw "OAuth token is expired"
+    if ($expiresAt -gt 0 -and $expiresAt -le $nowMs) {
+        $oauth = Invoke-ClaudeOauthRefresh -PreviousAccessToken $token
+        $token = Get-ClaudeOauthProperty -Oauth $oauth -Names @("accessToken", "access_token")
+        if (-not $token) {
+            throw "OAuth token is missing after refresh"
+        }
     }
 
-    # Direct request; throw if failed or 401 to enter catch
-    $resp = Invoke-ClaudeUsage -Token $token
+    try {
+        $resp = Invoke-ClaudeUsage -Token $token
+    }
+    catch {
+        $statusCode = $null
+        if ($_.Exception -is [System.Net.WebException] -and $null -ne $_.Exception.Response) {
+            try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
+        }
+        if ($statusCode -eq 401) {
+            $oauth = Invoke-ClaudeOauthRefresh -PreviousAccessToken $token -ForceRefresh
+            $token = Get-ClaudeOauthProperty -Oauth $oauth -Names @("accessToken", "access_token")
+            $resp = Invoke-ClaudeUsage -Token $token
+        } else {
+            throw
+        }
+    }
 
     if ($resp) {
-        $subType = Get-ClaudeOauthProperty -Oauth $oauth -Names @("subscriptionType", "subscription_type")
-        $rateTier = Get-ClaudeOauthProperty -Oauth $oauth -Names @("rateLimitTier", "rate_limit_tier")
-        $plan = if ($rateTier -like '*20x*') {
-            'Claude Max (20x)'
-        } elseif ($rateTier -like '*5x*') {
-            'Claude Max (5x)'
-        } elseif ($subType -eq 'max') {
-            'Claude Max'
-        } elseif ($subType -eq 'pro') {
-            'Claude Pro'
-        } elseif ($subType -eq 'team') {
-            'Claude Team'
-        } elseif ($subType) {
-            "Claude $($subType)"
-        } else {
-            'Claude Max (20x)'
-        }
+        $plan = Get-ClaudePlanName -Oauth $oauth
 
         $f = $resp.five_hour
         $w = $resp.seven_day
@@ -656,6 +964,7 @@ catch {
         $fR = $f.resets_at; if (-not $fR) { $fR = $f.reset_at }
         $wR = $w.resets_at; if (-not $wR) { $wR = $w.reset_at }
 
+        $fallbackPlan = Get-ClaudePlanName -Oauth $oauth
         $extraQuotas = New-Object System.Collections.Generic.List[object]
         if ($u.limits) {
             $scopedLimits = @($u.limits) | Where-Object {
@@ -678,12 +987,12 @@ catch {
                     weeklyRemainingPercent = $wRem
                     fiveHourResetAt = $null
                     weeklyResetAt = $wR
-                    plan = 'Claude Max (20x)'
+                    plan = $fallbackPlan
                 })
             }
         }
         $extraArray = @($extraQuotas.ToArray())
-        [PSCustomObject]@{ fiveHourUsedPercent = $f.utilization; weeklyUsedPercent = $w.utilization; fiveHourResetAt = $fR; weeklyResetAt = $wR; plan = 'Claude Max (20x)'; extraQuotas = $extraArray } | ConvertTo-Json -Compress -Depth 5
+        [PSCustomObject]@{ fiveHourUsedPercent = $f.utilization; weeklyUsedPercent = $w.utilization; fiveHourResetAt = $fR; weeklyResetAt = $wR; plan = $fallbackPlan; extraQuotas = $extraArray } | ConvertTo-Json -Compress -Depth 5
     }
     catch {
         [PSCustomObject]@{ Error = "CLI: $cliError | App: $($_.Exception.Message)" } | ConvertTo-Json -Compress
@@ -694,7 +1003,7 @@ catch {
 
 function Get-ClaudeCookieHelperCs {
     return @'
-// TokenMonitor Claude Cookie Helper v3
+// TokenMonitor Claude Cookie Helper v4
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -937,7 +1246,20 @@ public class ClaudeCookieReader
     {
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
 
-        // 1. Claude desktop app (MSIX package: %LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude)
+        // 1. Claude desktop app (%LOCALAPPDATA%\Claude-Data\claude_* and legacy MSIX Packages\Claude_*\LocalCache\Roaming\Claude)
+        try
+        {
+            string claudeDataDir = Path.Combine(localAppData, "Claude-Data");
+            if (Directory.Exists(claudeDataDir))
+            {
+                foreach (string dir in Directory.GetDirectories(claudeDataDir, "claude_*"))
+                {
+                    string result = TryExtractFromUserData(dir, "");
+                    if (!string.IsNullOrEmpty(result)) return result;
+                }
+            }
+        }
+        catch { }
         try
         {
             string packagesDir = Path.Combine(localAppData, "Packages");
@@ -1147,7 +1469,7 @@ function Read-TokenMonitorSettings {
             $migrated = $true
         }
         else {
-            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=9', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=10', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
                 $provider.Command = $defaultGeminiCommand
                 $migrated = $true
             }
@@ -1164,7 +1486,7 @@ function Read-TokenMonitorSettings {
             elseif ($provider.Id -eq 'claude' -and
                 ([string]$provider.Command).IndexOf('https://api.anthropic.com/api/oauth/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
                 (([string]$provider.Command).IndexOf('fiveHourResetAt', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or
-                ([string]$provider.Command).IndexOf('TokenMonitorClaudeQuotaCommandVersion=8', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
+                ([string]$provider.Command).IndexOf('TokenMonitorClaudeQuotaCommandVersion=9', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
                 $provider.Command = $defaultClaudeCommand
                 $migrated = $true
             }

@@ -493,7 +493,7 @@ InModuleScope TokenUsage {
             }
         }
 
-        It "Migrates Antigravity quota command from Version 3 to Version 9 automatically" {
+        It "Migrates Antigravity quota command from Version 3 and Version 9 to Version 10 automatically" {
             $tempFile = [System.IO.Path]::GetTempFileName()
             try {
                 $settings = New-DefaultTokenSettings
@@ -504,14 +504,32 @@ InModuleScope TokenUsage {
                 $loaded = Read-TokenMonitorSettings -Path $tempFile
 
                 $loadedAg = @($loaded.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
-                $loadedAg.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=9'
+                $loadedAg.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=10'
+
+                $ag['Command'] = "# TokenMonitorAntigravityQuotaCommandVersion=9`nRetrieveUserQuotaSummary"
+                Save-TokenMonitorSettings -Settings $settings -Path $tempFile
+                $loadedV9 = Read-TokenMonitorSettings -Path $tempFile
+
+                $loadedAgV9 = @($loadedV9.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
+                $loadedAgV9.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=10'
             }
             finally {
                 if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }
             }
         }
 
-        It "Migrates Claude quota command from Version 6 to Version 8 automatically" {
+        It "Produces valid PowerShell syntax in Get-DefaultAntigravityCommand with daemon discovery" {
+            $cmd = Get-DefaultAntigravityCommand
+            $parseErrors = $null
+            $tokens = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput($cmd, [ref]$tokens, [ref]$parseErrors)
+            $parseErrors.Count | Should Be 0
+            $cmd | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=10'
+            $cmd | Should Match '\.gemini\\antigravity\\daemon'
+            $cmd | Should Match 'GetUserStatus'
+        }
+
+        It "Migrates Claude quota command from Version 6 and Version 8 to Version 9 automatically" {
             $tempFile = [System.IO.Path]::GetTempFileName()
             try {
                 $settings = New-DefaultTokenSettings
@@ -522,11 +540,34 @@ InModuleScope TokenUsage {
                 $loaded = Read-TokenMonitorSettings -Path $tempFile
 
                 $loadedCl = @($loaded.Providers) | Where-Object { $_.Id -eq 'claude' } | Select-Object -First 1
-                $loadedCl.Command | Should Match 'TokenMonitorClaudeQuotaCommandVersion=8'
+                $loadedCl.Command | Should Match 'TokenMonitorClaudeQuotaCommandVersion=9'
+
+                $cl['Command'] = "# TokenMonitorClaudeQuotaCommandVersion=8`nhttps://api.anthropic.com/api/oauth/usage`nfiveHourResetAt`nwrite-host 'old8'"
+                Save-TokenMonitorSettings -Settings $settings -Path $tempFile
+                $loadedV8 = Read-TokenMonitorSettings -Path $tempFile
+
+                $loadedClV8 = @($loadedV8.Providers) | Where-Object { $_.Id -eq 'claude' } | Select-Object -First 1
+                $loadedClV8.Command | Should Match 'TokenMonitorClaudeQuotaCommandVersion=9'
             }
             finally {
                 if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }
             }
+        }
+
+        It "Produces valid PowerShell syntax in Get-DefaultClaudeCommand with OAuth refresh and CAS writeback" {
+            $cmd = Get-DefaultClaudeCommand
+            $parseErrors = $null
+            $tokens = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput($cmd, [ref]$tokens, [ref]$parseErrors)
+            $parseErrors.Count | Should Be 0
+            $cmd | Should Match 'TokenMonitorClaudeQuotaCommandVersion=9'
+            $cmd | Should Match 'https://platform\.claude\.com/v1/oauth/token'
+            $cmd | Should Match 'axios/1\.15\.2'
+            $cmd | Should Match '\.oauth_refresh\.lock'
+
+            $cs = Get-ClaudeCookieHelperCs
+            $cs | Should Match 'Claude Cookie Helper v4'
+            $cs | Should Match 'Claude-Data'
         }
 
         It "Saves and retrieves Plan and ExtraQuotas in quota cache" {
