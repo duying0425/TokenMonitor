@@ -1,115 +1,116 @@
 ﻿# TokenMonitor
 
-Windows taskbar tray monitor for local AI coding-tool token usage.
-Windows 绯荤粺鎵樼洏涓殑鏈湴 AI 缂栫▼宸ュ叿 Token 浣跨敤閲忕洃瑙嗗櫒銆?
+Windows taskbar tray monitor for local AI coding-tool token usage.  
+Windows 系统托盘中的本地 AI 编程工具 Token 额度监视器。
 
-## What it does / 鍔熻兘鐗规€?
+For detailed internals, RPC endpoints, OAuth refresh concurrency, and cache/migration rules, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).  
+关于内部架构、RPC 接口、OAuth 自动续期并发控制及缓存/迁移机制的详细说明，请参阅技术文档 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-- Runs as a Windows tray icon.
-  浠?Windows 绯荤粺鎵樼洏鍥炬爣鐨勫舰寮忚繍琛屻€?
-- Shows an always-visible status strip docked above the Windows taskbar.
-  鍦?Windows 浠诲姟鏍忎笂鏂规樉绀轰竴涓父鏄剧殑鐘舵€佹潯锛圫tatus Strip锛夈€?
-- Shows a dashboard for Antigravity, Codex/ChatGPT, and Claude Code.
-  涓?Antigravity銆丆odex/ChatGPT 鍜?Claude Code 鎻愪緵涓撶敤鐨勬帶鍒堕潰鏉匡紙Dashboard锛夈€?
-- Calculates rolling 5-hour and 7-day usage from local JSON/JSONL logs (for providers without a query command configured, e.g. Antigravity).
-  浠庢湰鍦扮殑 JSON/JSONL 鏃ュ織涓绠?5 灏忔椂鍜?7 澶╂粴鍔ㄧ獥鍙ｇ殑浣跨敤閲忥紙閫傜敤浜庢湭閰嶇疆 API 鏌ヨ鍛戒护鐨?Provider锛屼緥濡?Antigravity锛夈€?
-- Converts usage to remaining percentages using quotas that you configure.
-  鏍规嵁鎮ㄩ厤缃殑棰濆害锛圦uota锛夛紝鑷姩灏嗕娇鐢ㄩ噺杞崲涓哄墿浣欑櫨鍒嗘瘮銆?
-- For providers with a query command configured (such as Antigravity, Codex/ChatGPT, and Claude Code), queries the relevant live usage endpoint directly, bypassing local log scanning.
-  瀵逛簬閰嶇疆浜嗘煡璇㈠懡浠わ紙Command锛夌殑 Provider锛堜緥濡?Antigravity銆丆odex/ChatGPT 鍜?Claude Code锛夛紝鐩存帴鏌ヨ瀵瑰簲鐨勫疄鏃堕搴︽帴鍙ｏ紝骞惰烦杩囨湰鍦版棩蹇楁枃浠舵壂鎻忋€?
-- Stores settings in `%APPDATA%\TokenMonitor\settings.json`.
-  璁剧疆瀛樺偍鍦?`%APPDATA%\TokenMonitor\settings.json`銆?
-- Stores the last visible Antigravity quota in `%APPDATA%\TokenMonitor\quota-cache.json`, so the tray can show the cached quota and reset time while Antigravity is closed.
-  浼氬皢鏈€鍚庝竴娆″彲瑙佺殑 Antigravity 棰濆害瀛樺偍鍦?`%APPDATA%\TokenMonitor\quota-cache.json`锛屽洜姝?Antigravity 鍏抽棴鏃舵墭鐩樹粛鍙樉绀虹紦瀛橀搴﹀拰鎭㈠鏃堕棿銆?
+## What it does / 功能特性
 
-This is a local monitor and query tool. For providers without a query command configured, remaining quota is computed as:
-鏈蒋浠舵槸涓€涓湰鍦扮洃瑙嗗拰鏌ヨ宸ュ叿銆傚浜庢湭閰嶇疆鏌ヨ鍛戒护鐨?Provider锛屽叾鍓╀綑閰嶉璁＄畻鍏紡涓猴細
+- Runs as a single-instance Windows system tray icon with a live 2-row status grid (`5h` top row, `7d` bottom row) and compact tooltip summary.  
+  以单实例 Windows 系统托盘图标运行，支持动态双行状态格图标（上排 `5h`、下排 `7d`）与悬浮提示摘要。
+- Shows a native WinForms dashboard for **Antigravity**, **Codex / ChatGPT**, and **Claude Code**, including detected subscription plans (`Plan`) and model-group sub-quotas (e.g. `Claude & GPT` under Antigravity).  
+  为 **Antigravity**、**Codex / ChatGPT** 和 **Claude Code** 提供原生 WinForms 控制面板（Dashboard），支持展示订阅套餐（`Plan`）及模型分组子额度（如 Antigravity 下的 `Claude & GPT`）。
+- Polls providers asynchronously in a background PowerShell runspace pool so the UI never freezes.  
+  通过后台 PowerShell RunspacePool 异步轮询各 Provider，不阻塞界面线程。
+- For providers with a query command configured (default for Antigravity, Codex/ChatGPT, and Claude Code), queries live local RPC or official usage APIs directly and skips full token summation.  
+  对于配置了查询命令（Command）的 Provider（默认已为 Antigravity、Codex/ChatGPT 和 Claude Code 配置），直接查询本地 RPC 或官方用量接口，跳过全量日志计算。
+- Calculates rolling 5-hour and 7-day usage from local JSON/JSONL logs when no query command is configured.  
+  当未配置查询命令时，从本地 JSON/JSONL 日志计算 5 小时和 7 天滚动窗口用量：
 
 ```text
 remaining % = max(0, quota - locally observed usage) / quota
 ```
 
-For providers with a query command configured, it queries the official usage APIs in the background using your local credentials/session tokens to fetch real-time remaining quota percentages, skipping local calculations. If the command fails, it reports the error directly.
-瀵逛簬閰嶇疆浜嗘煡璇㈠懡浠ょ殑 Provider锛屽畠浼氬湪鍚庡彴浣跨敤鎮ㄧ殑鏈湴鍑嵁/浼氳瘽 Token 鐩存帴鏌ヨ瀹樻柟鐨勪娇鐢ㄩ噺 API锛岃幏鍙栧疄鏃剁殑閰嶉鍓╀綑鐧惧垎姣旓紝璺宠繃浠讳綍鏈湴璁＄畻銆傚鏋滃懡浠ゆ墽琛屽け璐ワ紝鍒欑洿鎺ユ姤鍛婇敊璇€?
+- Stores settings in `%APPDATA%\TokenMonitor\settings.json` and automatically migrates built-in provider query commands when command versions increase.  
+  配置存储在 `%APPDATA%\TokenMonitor\settings.json`，并在内置查询命令版本号升级时自动完成迁移。
+- Stores the latest observed quotas in `%APPDATA%\TokenMonitor\quota-cache.json`, so the tray displays the last visible quota and reset countdown when a local service or endpoint is offline.  
+  将最近一次可见额度缓存在 `%APPDATA%\TokenMonitor\quota-cache.json`，当本地服务或网络离线时仍可展示上次可见额度与恢复时间。
 
-## Run / 杩愯
+## Run / 运行
 
-From this folder:
-鍦ㄦ鐩綍涓嬫墽琛岋細
+From this folder:  
+在此目录下执行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File .\start-token-monitor.ps1
 ```
 
-Double-click the tray icon or the status strip to open the dashboard. Right-click either one for Dashboard, Refresh, Settings, status strip visibility, and Exit.
-鍙屽嚮鎵樼洏鍥炬爣鎴栫姸鎬佹潯鍙互鎵撳紑鎺у埗闈㈡澘锛圖ashboard锛夈€傚彸閿偣鍑诲畠浠彲浠ュ脊鍑鸿彍鍗曪細鎺у埗闈㈡澘銆佹墜鍔ㄥ埛鏂般€佽缃€佸垏鎹㈢姸鎬佹潯鏄鹃殣浠ュ強閫€鍑恒€?
+Or run the compiled `TokenMonitor.exe` directly. Double-click the tray icon to open the Dashboard; right-click for `Dashboard`, `Refresh now`, `Settings`, `Open config`, and `Exit`.  
+或直接运行编译后的 `TokenMonitor.exe`。双击托盘图标可打开控制面板（Dashboard）；右键菜单支持 `Dashboard`、`Refresh now`、`Settings`、`Open config` 和 `Exit`。
 
-By default it refreshes every 1 minute.
-榛樿姣?1 鍒嗛挓鍒锋柊涓€娆°€?
+By default it refreshes every 1 minute (`RefreshSeconds = 60`, configurable from `10` to `3600`).  
+默认每 1 分钟刷新一次（`RefreshSeconds = 60`，支持在 `10`–`3600` 秒范围内调整）。
 
-## Release and Build / 鍙戝竷涓庢瀯寤?
+## Release and Build / 发布与构建
 
-The compilation of `TokenMonitor.exe` is automated on GitHub Actions using `ps2exe` on Windows runners. We do not track or build the executable locally.
-`TokenMonitor.exe` 鐨勭紪璇戝拰鍙戝竷杩囩▼宸插畬鍏ㄦ墭绠¤嚦 GitHub Actions锛堝湪 `windows-latest` 杩愯鍣ㄤ笂浣跨敤 `ps2exe` 缂栬瘧锛夛紝鏈湴涓嶅啀璺熻釜缂栬瘧鍑虹殑浜岃繘鍒舵枃浠躲€?
+The compilation of `TokenMonitor.exe` is automated on GitHub Actions using `ps2exe` on `windows-latest` runners. Compiled binaries under `bin/` are ignored by git.  
+`TokenMonitor.exe` 的编译与发布已托管至 GitHub Actions（在 `windows-latest` 运行器上通过 `ps2exe` 编译），仓库不追踪 `bin/` 下的二进制产物。
 
-### How to trigger a new release / 濡備綍瑙﹀彂鏂扮増鏈彂甯?
+### Local build / 本地构建
 
-Run the release script locally to automatically increment the version, commit, tag, and trigger the GitHub Actions build workflow:
-鍦ㄦ湰鍦拌繍琛屽彂甯冭剼鏈紝瀹冨皢鑷姩閫掑鐗堟湰鍙枫€佹彁浜ゆ洿鏀广€佸垱寤?Git 鏍囩骞舵帹閫佸埌 GitHub 瑙﹀彂鑷姩鏋勫缓宸ヤ綔娴侊細
+```powershell
+.\build.ps1
+```
+
+### Trigger a new release / 触发新版本发布
+
+Run the release script locally to increment the version in `build.ps1` and `README.md`, commit, tag, and push to GitHub:  
+在本地运行发布脚本，自动递增版本号、提交并推送 Git 标签以触发 GitHub Actions 构建发布：
 
 ```powershell
 .\release.ps1
 ```
 
-Once triggered, GitHub Actions will:
-- Check out the codebase
-- Install the `ps2exe` tool
-- Compile `bin/TokenMonitor.exe` using `.\build.ps1`
-- Publish a new GitHub Release with the compiled binary attached as a release asset.
+Once triggered, GitHub Actions will:  
+触发后，GitHub Actions 会自动执行：
+- Check out the codebase / 检出代码
+- Install `ps2exe` / 安装 `ps2exe`
+- Compile `bin/TokenMonitor.exe` via `.\build.ps1` / 运行 `.\build.ps1` 编译 `bin/TokenMonitor.exe`
+- Publish a GitHub Release with `TokenMonitor.exe` attached / 创建 GitHub Release 并上传 `TokenMonitor.exe`
 
-瑙﹀彂鍚庯紝GitHub Actions 浼氳嚜鍔ㄦ墽琛屼互涓嬫楠わ細
-- 妫€鍑轰唬鐮佸簱
-- 瀹夎 `ps2exe` 宸ュ叿
-- 杩愯 `.\build.ps1` 缂栬瘧鍑?`bin/TokenMonitor.exe`
-- 鍒涘缓鏂扮殑 GitHub Release锛屽苟灏嗙紪璇戝ソ鐨?`TokenMonitor.exe` 浣滀负鍙戝竷浜х墿涓婁紶銆?
+## Configure quotas / 配置额度
 
-## Configure quotas / 閰嶇疆棰濆害
+Open `Settings` from the tray menu or Dashboard.  
+从托盘菜单或 Dashboard 打开 `Settings`。
 
-Open Settings from the tray menu.
-浠庢墭鐩樿彍鍗曚腑鎵撳紑 Settings锛堣缃級銆?
+- `5h quota`: token budget for the rolling 5-hour window (used when no query command overrides percentages).  
+  `5h quota`：5 小时滚动窗口的 Token 额度预算（未通过查询命令返回百分比时生效）。
+- `7d quota`: token budget for the rolling 7-day window.  
+  `7d quota`：7 天滚动窗口的 Token 额度预算。
+- `Scan roots`: semicolon-separated files or folders to scan.  
+  `Scan roots`：分号分隔的本地日志扫描根目录或文件路径。
+- `File patterns`: usually `*.jsonl; *.json`.  
+  `File patterns`：扫描文件通配符，通常为 `*.jsonl; *.json`。
+- `Max file MB`: logs larger than this are skipped during refresh.  
+  `Max file MB`：刷新时跳过超过此大小的日志文件。
+- `Command JSON source`: optional PowerShell script that prints JSON to override locally scanned values.  
+  `Command JSON source`：可选 PowerShell 查询脚本，输出 JSON 以覆盖本地扫描结果。
+- `0` quota means unknown, so percentage displays as `n/a` unless provided by a query command.  
+  限额设为 `0` 表示未知，若无查询命令返回百分比则显示 `n/a`。
 
-- `5h quota`: token budget for the rolling 5-hour window.
-  `5h quota`锛? 灏忔椂婊氬姩绐楀彛鍐呯殑 Token 闄愰棰勭畻銆?
-- `7d quota`: token budget for the rolling 7-day window.
-  `7d quota`锛? 澶╋紙姣忓懆锛夋粴鍔ㄧ獥鍙ｅ唴鐨?Token 闄愰棰勭畻銆?
-- `Scan roots`: semicolon-separated files or folders to scan.
-  `Scan roots`锛氬垎鍙烽殧寮€鐨勬湰鍦版棩蹇楁壂鎻忔牴鐩綍鎴栨枃浠惰矾寰勩€?
-- `File patterns`: usually `*.jsonl; *.json`.
-  `File patterns`锛氭壂鎻忕殑鏂囦欢绫诲瀷鍖归厤锛岄€氬父鏄?`*.jsonl; *.json`銆?
-- `Max file MB`: logs larger than this are skipped during tray refresh.
-  `Max file MB`锛氭墭鐩樺埛鏂版椂锛岃秴鍑鸿澶у皬鐨勬棩蹇楁枃浠跺皢琚烦杩囦笉杩涜鎵弿銆?
-- `Command JSON source`: optional PowerShell command. If set, it must print JSON and can override locally scanned values.
-  `Command JSON source`锛氬彲閫夌殑 PowerShell 鏌ヨ鍛戒护銆傚鏋滆缃簡姝ゅ懡浠わ紝瀹冨繀椤昏緭鍑?JSON 鏍煎紡鐨勫唴瀹癸紝鐢ㄦ潵瑕嗙洊鎴栨浛浠ｆ湰鍦版壂鎻忚绠楀嚭鐨勬暟鍊笺€?
-- `0` quota means unknown, so the percentage is displayed as `n/a`.
-  闄愰璁句负 `0` 浠ｈ〃閰嶉鏈煡锛岀櫨鍒嗘瘮灏嗘樉绀轰负 `n/a`銆?
-
-Command JSON output can use any of these fields:
-鑷畾涔夊懡浠よ緭鍑虹殑 JSON 鍙互鍖呭惈浠ヤ笅浠讳竴瀛楁锛?
+Command JSON output supports:  
+自定义命令输出的 JSON 支持以下字段：
 
 ```json
 {
   "fiveHourUsed": 123456,
   "weeklyUsed": 456789,
   "fiveHourRemainingPercent": 87.5,
-  "weeklyRemainingPercent": 64.0
+  "weeklyRemainingPercent": 64.0,
+  "fiveHourResetAt": "2026-11-26T13:44:50Z",
+  "weeklyResetAt": "2026-12-03T08:44:50Z",
+  "plan": "Google AI Pro",
+  "extraQuotas": []
 }
 ```
 
-You can also emit `fiveHourUsedPercent` and `weeklyUsedPercent`; the app will convert them to remaining percentages.
-鎮ㄤ篃鍙互杈撳嚭 `fiveHourUsedPercent`锛? 灏忔椂宸茬敤鐧惧垎姣旓級鍜?`weeklyUsedPercent`锛堟瘡鍛ㄥ凡鐢ㄧ櫨鍒嗘瘮锛夛紝搴旂敤绋嬪簭浼氳嚜鍔ㄥ皢鍏惰浆鎹负鍓╀綑鐧惧垎姣斻€?
+You can also emit `fiveHourUsedPercent` and `weeklyUsedPercent`; TokenMonitor converts them to remaining percentages automatically.  
+也可以输出 `fiveHourUsedPercent` 与 `weeklyUsedPercent`，程序会自动换算为剩余百分比。
 
-Default scan roots:
-榛樿鏈湴鏃ュ織鎵弿鏍圭洰褰曪細
+Default scan roots:  
+默认本地扫描路径：
 
 ```text
 Antigravity:
@@ -126,94 +127,71 @@ Claude Code:
 %USERPROFILE%\.claude\sessions
 ```
 
-### Credentials setup / 鍑嵁璁剧疆
+## How live quota queries work / 实时额度查询机制
 
-For providers using query commands, you must configure local authorization files:
-瀵逛簬浣跨敤鏌ヨ鍛戒护锛圕ommand锛夋媺鍙栧畼鏂规暟鎹殑 Provider锛屾偍闇€瑕侀厤缃湰鍦扮殑鎺堟潈/鍑嵁鏂囦欢銆?
+- **Antigravity** (`CommandVersion=10`): No Gemini web cookies are required. Start Antigravity (Hub or IDE) and TokenMonitor discovers active `language_server` instances by matching live PIDs against `%USERPROFILE%\.gemini\antigravity\daemon\*.json` (falling back to process `--csrf_token` inspection, `%APPDATA%\Antigravity\logs\main.log`, and `%APPDATA%\Antigravity IDE\logs\**\ls-main.log`). It calls local HTTPS RPC `RetrieveUserQuotaSummary` for `Gemini Models` and sub-quotas (`Claude & GPT`), and calls `GetUserStatus` (with fallback to `Antigravity IDE\User\globalStorage\state.vscdb`) to detect the active plan. This intentionally does not call `https://gemini.google.com/usage`, because Gemini web quota and Antigravity quota are separate.  
+  **Antigravity**（`CommandVersion=10`）：无需 Gemini 网页 Cookie。启动 Antigravity 后，TokenMonitor 会优先读取 `%USERPROFILE%\.gemini\antigravity\daemon\*.json` 并校验 `pid` 是否对应当前存活的 `language_server` 进程（兼容回退命令行 `--csrf_token`、`%APPDATA%\Antigravity\logs\main.log` 与 `%APPDATA%\Antigravity IDE\logs\**\ls-main.log`），随后调用本地 HTTPS RPC `RetrieveUserQuotaSummary` 获取 `Gemini Models` 及子配额组（如 `Claude & GPT`），并调用 `GetUserStatus`（回退至 `state.vscdb`）动态识别订阅套餐。不会调用 `https://gemini.google.com/usage`，因网页端与 Antigravity 额度独立计算。
 
-- **Codex / ChatGPT**: Automatically created at `~/.codex/auth.json` when you log in through the Codex CLI.
-  **Codex / ChatGPT**锛氬綋鎮ㄥ湪缁堢涓娇鐢?Codex CLI 鐧诲綍鍚庯紝浼氳嚜鍔ㄥ湪 `~/.codex/auth.json` 鐢熸垚璇ユ枃浠躲€?
-- **Claude Code**: Automatically created at `~/.claude/.credentials.json` when you log in through the Claude CLI.
-  **Claude Code**锛氬綋鎮ㄥ湪缁堢涓娇鐢?Claude CLI 鐧诲綍鍚庯紝浼氳嚜鍔ㄥ湪 `~/.claude/.credentials.json` 鐢熸垚璇ュ嚟鎹€?
-- **Antigravity**: No Gemini web cookies are required. Start Antigravity or Antigravity IDE and TokenMonitor queries Antigravity's local language-server RPC (`RetrieveUserQuotaSummary`) using the CSRF token and localhost port written to `%APPDATA%\Antigravity\logs\main.log` or `%APPDATA%\Antigravity IDE\logs\**\ls-main.log`.
-  **Antigravity**锛氫笉闇€瑕?Gemini 缃戦〉 Cookie銆傚惎鍔?Antigravity 鎴?Antigravity IDE 鍚庯紝TokenMonitor 浼氳鍙?`%APPDATA%\Antigravity\logs\main.log` 鎴?`%APPDATA%\Antigravity IDE\logs\**\ls-main.log` 涓殑鏈湴绔彛鍜?CSRF token锛屽苟璋冪敤 Antigravity 鏈湴 language-server RPC锛坄RetrieveUserQuotaSummary`锛夈€?
-  This intentionally does not call `https://gemini.google.com/usage`, because Gemini web quota and Antigravity quota are separate.
-  杩欓噷鏈夋剰涓嶈皟鐢?`https://gemini.google.com/usage`锛屽洜涓?Gemini 缃戦〉棰濆害鍜?Antigravity 棰濆害鏄袱濂椾笉鍚岀殑闄愬埗銆?
+- **Codex / ChatGPT** (`CommandVersion=3`): Uses the access token in `~/.codex/auth.json` (created by Codex CLI/app login) to query `https://chatgpt.com/backend-api/wham/usage` directly.  
+  **Codex / ChatGPT**（`CommandVersion=3`）：读取登录生成的 `~/.codex/auth.json` 中的访问令牌，直接请求 `https://chatgpt.com/backend-api/wham/usage` 获取实时 5h/7d 用量与套餐类型。
 
-## CLI checks / 鍛戒护琛屾鏌?
+- **Claude Code** (`CommandVersion=9`): Uses OAuth credentials in `~/.claude/.credentials.json` (or `%CLAUDE_CONFIG_DIR%\.credentials.json`) to query `https://api.anthropic.com/api/oauth/usage`. When `accessToken` expires (or returns HTTP `401`), TokenMonitor automatically refreshes it via `https://platform.claude.com/v1/oauth/token` using `refreshToken` without disturbing running Claude Desktop or CLI sessions: it acquires `Local\TokenMonitor_ClaudeOAuthRefresh`, waits briefly if Claude CLI holds `.oauth_refresh.lock`, re-reads disk before/after refresh, and atomically writes back rotated tokens using a Compare-And-Swap (CAS) check and BOM-free UTF-8 JSON. If OAuth fails, it falls back non-blockingly to `ClaudeCookieReader` (`v4`, scanning `%LOCALAPPDATA%\Claude-Data\claude_*`, legacy MSIX `Packages\Claude_*`, Edge, and Chrome for `claude.ai` `sessionKey`).  
+  **Claude Code**（`CommandVersion=9`）：使用 `~/.claude/.credentials.json` 中的 OAuth 凭据请求 `https://api.anthropic.com/api/oauth/usage`。当 `accessToken` 过期或返回 `401` 时，后台会自动通过 `https://platform.claude.com/v1/oauth/token` 使用 `refreshToken` 续期：刷新过程通过本地互斥锁 `Local\TokenMonitor_ClaudeOAuthRefresh`、避让 Claude CLI 的 `.oauth_refresh.lock`、重读盘校验以及无 BOM UTF-8 的 CAS 原子写回，确保不会干扰运行中的 Claude Desktop App 或命令行会话。若 OAuth 失败，则非阻塞回退至 `ClaudeCookieReader`（`v4`，扫描 `%LOCALAPPDATA%\Claude-Data\claude_*`、旧版 MSIX 路径、Edge 与 Chrome）并请求 `claude.ai/api/organizations`。
 
-Print current local usage summary without opening the tray app:
-涓嶅惎鍔ㄦ墭鐩樼▼搴忥紝鐩存帴鍦ㄧ粓绔墦鍗板綋鍓嶇殑鏈湴浣跨敤鎽樿銆?
+## CLI checks / 命令行检查
+
+Print current usage snapshot without starting the tray app:  
+不启动托盘程序，直接在终端打印当前额度快照：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\TokenMonitor.ps1 -Dump
 ```
 
-Create/default-check settings and print their path:
-鍒涘缓/妫€鏌ラ粯璁ら厤缃枃浠剁殑鐘舵€侊紝骞惰緭鍑洪厤缃枃浠剁殑璺緞銆?
+Create/check default settings and print the settings file path:  
+检查/初始化默认配置文件并输出路径：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\TokenMonitor.ps1 -SelfTest
 ```
 
-## Limits / 闄愰璇存槑
+## Cache behavior / 缓存行为
 
-Claude Code has documented local session transcripts under `~/.claude/projects/`; Claude's `/usage` screen also uses local history for approximate plan usage. For Antigravity, when no query command is configured, this tool treats local JSON/JSONL token logs as the source of truth.
-Claude Code 鍦?`~/.claude/projects/` 鐩綍涓嬪瓨鏈夋湰鍦颁細璇濊褰曪紱Claude 鐨勫懡浠よ `/usage` 鎸囦护涔熶細浣跨敤杩欎簺鏈湴鍘嗗彶璁板綍鏉ラ浼板椁愪娇鐢ㄦ儏鍐点€傚浜?Antigravity锛屽鏋滄湭閰嶇疆鏌ヨ鍛戒护锛岃宸ュ叿灏嗕互鏈湴鎵弿鍒扮殑 JSON/JSONL Token 鏃ュ織浣滀负鏁版嵁婧愩€?
+When a provider query command fails (for example while Antigravity is closed), TokenMonitor reads the last visible state from `%APPDATA%\TokenMonitor\quota-cache.json`. If a cached bucket's reset timestamp has passed, that bucket resets to `100%`; otherwise cached percentages remain pinned at the last observed value rather than being estimated upward over time. Local JSONL `rate_limits` events are also checked if newer than the cache.  
+当某 Provider 查询命令失败（例如 Antigravity 未运行时），TokenMonitor 会读取 `%APPDATA%\TokenMonitor\quota-cache.json` 中最后一次可见的额度记录；若恢复时间已过，对应窗口自动重置为 `100%`，否则保持上次可见数值（不向上估算），并在存在更新的本地 JSONL `rate_limits` 日志时优先使用本地记录。
 
-For Codex / ChatGPT, the tool fetches real-time rolling usage directly from the cloud analytics page (`https://chatgpt.com/codex/cloud/settings/analytics#usage`) using an automated background query command that retrieves remaining limit percentages using the session token in your local `~/.codex/auth.json` config, bypassing local logs.
-瀵逛簬 Codex / ChatGPT锛岃宸ュ叿閫氳繃鑷姩鍖栫殑鍚庡彴鏌ヨ鍛戒护锛屽埄鐢ㄦ偍鏈湴 `~/.codex/auth.json` 閰嶇疆涓殑浼氳瘽 Token锛岀洿鎺ヤ粠浜戠鍒嗘瀽椤甸潰 (`https://chatgpt.com/codex/cloud/settings/analytics#usage`) 鑾峰彇瀹炴椂鐨勬粴鍔ㄩ搴﹀墿浣欑櫨鍒嗘瘮锛屼粠鑰岃烦杩囨湰鍦版棩蹇楄В鏋愩€?
+## Tests / 测试
 
-For Claude Code, the tool fetches real-time rolling usage statistics (corresponding to the web-based usage settings page `https://claude.ai/new#settings/usage`) using the OAuth access token stored in your local `~/.claude/.credentials.json` to query the `https://api.anthropic.com/api/oauth/usage` endpoint, bypassing local logs.
-瀵逛簬 Claude Code锛岃宸ュ叿鍒╃敤鎮ㄦ湰鍦?`~/.claude/.credentials.json` 涓殑 OAuth 璁块棶 Token锛屽悜 `https://api.anthropic.com/api/oauth/usage` 鍙戣捣璇锋眰锛岃幏鍙栧疄鏃剁殑婊氬姩浣跨敤缁熻鏁版嵁锛堜笌缃戦〉绔?`https://claude.ai/new#settings/usage` 鐨勯厤棰濋檺鍒朵竴鑷达級锛岃烦杩囨湰鍦版棩蹇楁枃浠舵壂鎻忋€?
+The project ships a Pester v3.4.0 test suite covering path expansion, date/time parsing, JSON/JSONL log parsing, health calculations, window aggregation, formatters, settings migration/regression, command syntax validation, and quota cache behavior.  
+项目内置 Pester v3.4.0 测试套件，覆盖路径展开、日期转换、日志解析、健康度计算、窗口聚合、格式化器、设置迁移与回归用例、内置查询脚本语法校验以及缓存逻辑。
 
-For Antigravity, the tool fetches real-time rolling compute limits from the running Antigravity or Antigravity IDE local language server and currently reports the Gemini Models quota group only.
-瀵逛簬 Antigravity锛岃宸ュ叿浼氫粠姝ｅ湪杩愯鐨?Antigravity 鎴?Antigravity IDE 鏈湴 language server 鑾峰彇瀹炴椂婊氬姩棰濆害锛岀洰鍓嶅彧缁熻鍏朵腑鐨?Gemini Models 閰嶉缁勩€?
+### Prerequisites / 前置条件
 
-When Antigravity is not running, TokenMonitor uses the last visible Antigravity quota and bucket reset times from cache until the next live query succeeds. Cached quota percentages are not estimated upward over time.
-褰?Antigravity 鏈繍琛屾椂锛孴okenMonitor 浼氫娇鐢ㄧ紦瀛樹腑鐨勬渶鍚庝竴娆″彲瑙?Antigravity 棰濆害鍜屾《鎭㈠鏃堕棿锛岀洿鍒颁笅涓€娆″疄鏃舵煡璇㈡垚鍔熴€傜紦瀛橀搴︾櫨鍒嗘瘮涓嶄細闅忔椂闂村悜涓婁及绠椼€?
-
-## Tests / 娴嬭瘯
-
-The project ships a Pester test suite that covers path expansion, date/time conversion, JSON log parsing, health calculations, window aggregation, formatters, and settings save/read regression cases.
-椤圭洰鍐呯疆 Pester 娴嬭瘯濂椾欢锛岃鐩栬矾寰勫睍寮€銆佹棩鏈熸椂闂磋浆鎹€丣SON 鏃ュ織瑙ｆ瀽銆佸仴搴峰害璁＄畻銆佺獥鍙ｈ仛鍚堛€佹牸寮忓寲鍣ㄤ互鍙婅缃繚瀛?璇诲彇鍥炲綊鐢ㄤ緥銆?
-
-### Prerequisites / 鍓嶇疆鏉′欢
-
-Pester v3.4.0 is required (the version shipped with Windows PowerShell 5.1).
-闇€瑕?Pester v3.4.0锛圵indows PowerShell 5.1 鑷甫鐗堟湰锛夈€?
+Pester v3.4.0 is required (shipped with Windows PowerShell 5.1):  
+需要 Pester v3.4.0（Windows PowerShell 5.1 默认版本）：
 
 ```powershell
 Get-Module -ListAvailable Pester | Select-Object Name, Version
 ```
 
-If missing, install it:
-濡傛灉鏈畨瑁咃紝鍙墽琛岋細
+If missing:  
+若未安装：
 
 ```powershell
 Install-Module -Name Pester -MinimumVersion 3.4.0 -MaximumVersion 3.4.0 -Scope CurrentUser -Force
 ```
 
-### Run tests / 杩愯娴嬭瘯
+### Run tests / 运行测试
 
 ```powershell
 Invoke-Pester -Path .\tests\TokenUsage.Tests.ps1 -PassThru | Select-Object TotalCount, PassedCount, FailedCount
 ```
 
-All 48 tests should pass. The suite includes regression cases for:
-鍏ㄩ儴 48 涓祴璇曞簲閫氳繃銆傝濂椾欢鍖呭惈浠ヤ笅鍥炲綊鐢ㄤ緥锛?
+All 57 tests should pass, including regression cases for:  
+全部 57 个测试应通过，包含以下关键回归测试：
 
-- `Save-TokenMonitorSettings` / `Save-TokenMonitorQuotaCache` produce no stray `NULL` output to the pipeline.
-  `Save-TokenMonitorSettings` / `Save-TokenMonitorQuotaCache` 涓嶄細鍚戠閬撴硠婕?`NULL` 杈撳嚭銆?
-- `Read-TokenMonitorSettings` returns a single settings object (not an array with a leading `NULL`).
-  `Read-TokenMonitorSettings` 杩斿洖鍗曚釜璁剧疆瀵硅薄锛堣€屼笉鏄甫鏈夊墠瀵?`NULL` 鐨勬暟缁勶級銆?
-- `Read-TokenMonitorSettings` does not trigger unnecessary migrations on repeated reads of an already-migrated file.
-  `Read-TokenMonitorSettings` 瀵瑰凡杩佺Щ鐨勬枃浠堕噸澶嶈鍙栨椂涓嶄細瑙﹀彂涓嶅繀瑕佺殑杩佺Щ銆?
-
-
-
-
-
-
-
-
+- `Save-TokenMonitorSettings` / `Save-TokenMonitorQuotaCache` produce no stray `NULL` pipeline output.  
+  `Save-TokenMonitorSettings` / `Save-TokenMonitorQuotaCache` 不向管道输出多余 `NULL`。
+- `Read-TokenMonitorSettings` returns a single settings object and stays idempotent on repeated reads.  
+  `Read-TokenMonitorSettings` 返回单个设置对象，且重复读取保持幂等不反复触发迁移。
+- Automatic migration of Antigravity (`v3` / `v9` → `v10`) and Claude (`v6` / `v8` → `v9`) query commands, plus PowerShell parser validation of generated scripts.  
+  Antigravity（`v3` / `v9` → `v10`）与 Claude（`v6` / `v8` → `v9`）查询命令自动迁移，以及生成脚本的 PowerShell 语法校验。

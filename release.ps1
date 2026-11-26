@@ -21,7 +21,7 @@ if (-not (Test-Path $buildScriptPath)) {
     exit 1
 }
 
-$buildContent = Get-Content -LiteralPath $buildScriptPath -Raw
+$buildContent = Get-Content -LiteralPath $buildScriptPath -Raw -Encoding UTF8
 if ($buildContent -match "version\s*=\s*'([^']+)'") {
     $currentVersion = $Matches[1]
 } else {
@@ -53,7 +53,7 @@ Write-Host "Updated build.ps1 with version $newVersion"
 # 5. Update README.md version reference
 $readmePath = Join-Path $PSScriptRoot 'README.md'
 if (Test-Path $readmePath) {
-    $readmeContent = Get-Content -LiteralPath $readmePath -Raw
+    $readmeContent = Get-Content -LiteralPath $readmePath -Raw -Encoding UTF8
     $newReadmeContent = $readmeContent -replace "-version \d+\.\d+\.\d+", "-version $newVersion"
     $newReadmeContent | Set-Content -LiteralPath $readmePath -Encoding UTF8
     Write-Host "Updated README.md version references."
