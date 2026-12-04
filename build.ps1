@@ -1,4 +1,4 @@
-# TokenMonitor Build Script
+﻿# TokenMonitor Build Script
 # This script combines TokenUsage.psm1 and TokenMonitor.ps1 into a single standalone 
 # script, then compiles it using ps2exe with the custom icon to prevent any file extraction.
 
@@ -80,7 +80,7 @@ $compileArgs = @{
     noConsole = $true
     title = 'TokenMonitor'
     product = 'TokenMonitor'
-    version = '1.5.4'
+    version = '1.5.5'
 }
 
 if ($null -ne $iconPath -and (Test-Path -LiteralPath $iconPath)) {
@@ -97,6 +97,7 @@ if (Test-Path -LiteralPath $tempMergedPath) {
 }
 
 Write-Host "Successfully compiled and updated TokenMonitor.exe!" -ForegroundColor Green
+
 
 
 

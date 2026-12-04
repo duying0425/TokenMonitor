@@ -195,3 +195,4 @@ All 57 tests should pass, including regression cases for:
   `Read-TokenMonitorSettings` 返回单个设置对象，且重复读取保持幂等不反复触发迁移。
 - Automatic migration of Antigravity (`v3` / `v9` → `v10`) and Claude (`v6` / `v8` → `v9`) query commands, plus PowerShell parser validation of generated scripts.  
   Antigravity（`v3` / `v9` → `v10`）与 Claude（`v6` / `v8` → `v9`）查询命令自动迁移，以及生成脚本的 PowerShell 语法校验。
+
