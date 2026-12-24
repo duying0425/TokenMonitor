@@ -80,7 +80,7 @@ $compileArgs = @{
     noConsole = $true
     title = 'TokenMonitor'
     product = 'TokenMonitor'
-    version = '1.5.5'
+    version = '1.5.6'
 }
 
 if ($null -ne $iconPath -and (Test-Path -LiteralPath $iconPath)) {
@@ -97,6 +97,7 @@ if (Test-Path -LiteralPath $tempMergedPath) {
 }
 
 Write-Host "Successfully compiled and updated TokenMonitor.exe!" -ForegroundColor Green
+
 
 
 
