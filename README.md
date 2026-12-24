@@ -129,8 +129,8 @@ Claude Code:
 
 ## How live quota queries work / 实时额度查询机制
 
-- **Antigravity** (`CommandVersion=10`): No Gemini web cookies are required. Start Antigravity (Hub or IDE) and TokenMonitor discovers active `language_server` instances by matching live PIDs against `%USERPROFILE%\.gemini\antigravity\daemon\*.json` (falling back to process `--csrf_token` inspection, `%APPDATA%\Antigravity\logs\main.log`, and `%APPDATA%\Antigravity IDE\logs\**\ls-main.log`). It calls local HTTPS RPC `RetrieveUserQuotaSummary` for `Gemini Models` and sub-quotas (`Claude & GPT`), and calls `GetUserStatus` (with fallback to `Antigravity IDE\User\globalStorage\state.vscdb`) to detect the active plan. This intentionally does not call `https://gemini.google.com/usage`, because Gemini web quota and Antigravity quota are separate.  
-  **Antigravity**（`CommandVersion=10`）：无需 Gemini 网页 Cookie。启动 Antigravity 后，TokenMonitor 会优先读取 `%USERPROFILE%\.gemini\antigravity\daemon\*.json` 并校验 `pid` 是否对应当前存活的 `language_server` 进程（兼容回退命令行 `--csrf_token`、`%APPDATA%\Antigravity\logs\main.log` 与 `%APPDATA%\Antigravity IDE\logs\**\ls-main.log`），随后调用本地 HTTPS RPC `RetrieveUserQuotaSummary` 获取 `Gemini Models` 及子配额组（如 `Claude & GPT`），并调用 `GetUserStatus`（回退至 `state.vscdb`）动态识别订阅套餐。不会调用 `https://gemini.google.com/usage`，因网页端与 Antigravity 额度独立计算。
+- **Antigravity** (`CommandVersion=11`): No Gemini web cookies are required. Start Antigravity (Hub or IDE) and TokenMonitor discovers active `language_server` instances by matching live PIDs against `%USERPROFILE%\.gemini\antigravity\daemon\*.json` (probing both `httpsPort` and `httpPort`, falling back to process `--csrf_token` inspection, `%APPDATA%\Antigravity\logs\main.log`, and `%APPDATA%\Antigravity IDE\logs\**\ls-main.log`). It calls local HTTP/HTTPS RPC `RetrieveUserQuotaSummary` for `Gemini Models` and sub-quotas (`Claude & GPT`), and calls `GetUserStatus` (with fallback to `Antigravity IDE\User\globalStorage\state.vscdb`) to detect the active plan. This intentionally does not call `https://gemini.google.com/usage`, because Gemini web quota and Antigravity quota are separate.  
+  **Antigravity**（`CommandVersion=11`）：无需 Gemini 网页 Cookie。启动 Antigravity 后，TokenMonitor 会优先读取 `%USERPROFILE%\.gemini\antigravity\daemon\*.json` 并校验 `pid` 是否对应当前存活的 `language_server` 进程（同时兼容 `httpsPort` 与新版 `v2.42.0+` 的 `httpPort`，兼容回退命令行 `--csrf_token`、`%APPDATA%\Antigravity\logs\main.log` 与 `%APPDATA%\Antigravity IDE\logs\**\ls-main.log`），随后调用本地 HTTP/HTTPS RPC `RetrieveUserQuotaSummary` 获取 `Gemini Models` 及子配额组（如 `Claude & GPT`），并调用 `GetUserStatus`（回退至 `state.vscdb`）动态识别订阅套餐。不会调用 `https://gemini.google.com/usage`，因网页端与 Antigravity 额度独立计算。
 
 - **Codex / ChatGPT** (`CommandVersion=3`): Uses the access token in `~/.codex/auth.json` (created by Codex CLI/app login) to query `https://chatgpt.com/backend-api/wham/usage` directly.  
   **Codex / ChatGPT**（`CommandVersion=3`）：读取登录生成的 `~/.codex/auth.json` 中的访问令牌，直接请求 `https://chatgpt.com/backend-api/wham/usage` 获取实时 5h/7d 用量与套餐类型。
@@ -193,6 +193,6 @@ All 57 tests should pass, including regression cases for:
   `Save-TokenMonitorSettings` / `Save-TokenMonitorQuotaCache` 不向管道输出多余 `NULL`。
 - `Read-TokenMonitorSettings` returns a single settings object and stays idempotent on repeated reads.  
   `Read-TokenMonitorSettings` 返回单个设置对象，且重复读取保持幂等不反复触发迁移。
-- Automatic migration of Antigravity (`v3` / `v9` → `v10`) and Claude (`v6` / `v8` → `v9`) query commands, plus PowerShell parser validation of generated scripts.  
-  Antigravity（`v3` / `v9` → `v10`）与 Claude（`v6` / `v8` → `v9`）查询命令自动迁移，以及生成脚本的 PowerShell 语法校验。
+- Automatic migration of Antigravity (`v3` / `v9` / `v10` → `v11`) and Claude (`v6` / `v8` → `v9`) query commands, plus PowerShell parser validation of generated scripts.  
+  Antigravity（`v3` / `v9` / `v10` → `v11`）与 Claude（`v6` / `v8` → `v9`）查询命令自动迁移，以及生成脚本的 PowerShell 语法校验。
 

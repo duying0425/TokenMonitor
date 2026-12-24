@@ -39,27 +39,29 @@
 
 ## 3. 各 Provider 额度查询实现细节
 
-### 3.1 Antigravity（`CommandVersion=10`）
+### 3.1 Antigravity（`CommandVersion=11`）
 
-背景：自 Antigravity Hub `v2.34.0` 起，主进程改用 `--read_host_bridge_token_from_stdin` 启动 `language_server.exe`，不再在进程命令行中明文传递 `--csrf_token`，`main.log` 中的认证参数也脱敏为 `#t=REDACTED`。
+背景：
+- 自 Antigravity Hub `v2.34.0` 起，主进程改用 `--read_host_bridge_token_from_stdin` 启动 `language_server.exe`，不再在进程命令行中明文传递 `--csrf_token`，`main.log` 中的认证参数也脱敏为 `#t=REDACTED`。
+- 自 Antigravity `v2.42.0` 起，daemon 发现文件中的 `httpsPort` 变为 `0`，本地 RPC 改为仅在 `httpPort` 上以明文 HTTP（`http://127.0.0.1:<httpPort>`）监听。
 
 `Get-DefaultAntigravityCommand` 采用“实时 daemon 发现优先 + 历史方式兜底”的双阶段探测：
 
 1. **阶段一：daemon 发现文件（首选）**
    - 扫描 `%USERPROFILE%\.gemini\antigravity\daemon\*.json`（如 `hub_<httpPort>.json`），按 `LastWriteTime` 降序排列。
    - 先通过 `Get-Process` 收集当前存活的 `*language_server*` 进程 PID 集合，仅保留 `pid` 仍存活的 JSON 记录，过滤历史残留文件（防止 PID 复用或无效端口探测）。
-   - 提取 `httpsPort` 与 `csrfToken`，交由 `Test-AntigravityCandidate` 探测。
+   - 同时提取 `httpsPort`（若 `> 0`，按 `https` 探测）与 `httpPort`（若 `> 0`，按 `http` 探测）及 `csrfToken`，交由 `Test-AntigravityCandidate` 探测。
 2. **阶段二：兼容回退（仅当阶段一未取得有效响应时执行）**
-   - 检查命令行含 `--csrf_token` 的 `language_server` 进程及其监听端口 / `main.log` 端口；
+   - 检查命令行含 `--csrf_token` 的 `language_server` 进程及其监听端口（依次尝试 `https`/`http`）或 `main.log` 中的 `http(s)://127.0.0.1:<port>/`；
    - 解析 `%APPDATA%\Antigravity\logs\main.log`；
    - 解析 `%APPDATA%\Antigravity IDE\logs\**\ls-main.log`。
-3. **本地 HTTPS RPC 调用与去重**
-   - `Test-AntigravityCandidate` 按 `Port|Csrf` 去重后，先做 `600ms` 超时的 TCP 预连接检查，再请求：
-     `POST https://127.0.0.1:<Port>/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`
-     （请求头携带 `x-codeium-csrf-token`，忽略本地自签名证书，超时 `3s`）。
+3. **本地 HTTP/HTTPS RPC 调用与去重**
+   - `Test-AntigravityCandidate` 按 `Scheme|Port|Csrf` 去重后，先做 `600ms` 超时的 TCP 预连接检查，再请求：
+     `POST http(s)://127.0.0.1:<Port>/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`
+     （请求头同时携带 `x-codeium-csrf-token` 与 `x-antigravity-csrf-token`，HTTPS 时忽略本地自签名证书，超时 `3s`）。
    - 解析 `Gemini Models`（或首个分组）的 `5h` 与 `weekly` 桶，并将其余分组（其中 `"Claude and GPT models"` 映射为 `"Claude & GPT"`）作为 `extraQuotas` 子行输出。
 4. **订阅套餐动态识别**
-   - 优先向命中的同一本地服务端口调用 `POST .../exa.language_server_pb.LanguageServerService/GetUserStatus`，依次读取 `userStatus.userTier.name` 或 `userStatus.planStatus.planInfo.planName`。
+   - 优先向命中的同一本地服务协议与端口调用 `POST .../exa.language_server_pb.LanguageServerService/GetUserStatus`，依次读取 `userStatus.userTier.name` 或 `userStatus.planStatus.planInfo.planName`。
    - 若失败，回退通过 `winsqlite3.dll` 读取 `%APPDATA%\Antigravity IDE\User\globalStorage\state.vscdb` 中的 `antigravityUnifiedStateSync.userStatus`，最终兜底为 `Google AI Pro`。
 
 ### 3.2 Codex / ChatGPT（`CommandVersion=3`）
@@ -108,7 +110,7 @@
 
 | Provider | 触发迁移条件 | 目标版本标记 |
 | :--- | :--- | :--- |
-| `antigravity` | 命令为空、含废弃接口（`gemini.google.com/usage` / `v1internal:retrieveUserQuota`）、缺少 `RetrieveUserQuotaSummary` 或版本号低于 `10` | `# TokenMonitorAntigravityQuotaCommandVersion=10` |
+| `antigravity` | 命令为空、含废弃接口（`gemini.google.com/usage` / `v1internal:retrieveUserQuota`）、缺少 `RetrieveUserQuotaSummary` 或版本号低于 `11` | `# TokenMonitorAntigravityQuotaCommandVersion=11` |
 | `codex` | 命令为空或版本号低于 `3` | `# TokenMonitorCodexQuotaCommandVersion=3` |
 | `claude` | 命令为空，或使用 `api/oauth/usage` 接口但缺少 `fiveHourResetAt` / 版本号低于 `9` | `# TokenMonitorClaudeQuotaCommandVersion=9` |
 
@@ -118,6 +120,6 @@
 
 ## 5. 测试、编译与发布
 
-- **单元测试**：运行 `Invoke-Pester -Path .\tests\TokenUsage.Tests.ps1 -PassThru`（需 Pester v3.4.0，共 57 个用例），覆盖路径展开、时间戳解析、JSON/JSONL 提取、健康度、窗口聚合、格式化、Settings 读写无 `NULL` 泄漏、Antigravity `v3`/`v9` → `v10` 迁移、Claude `v6`/`v8` → `v9` 迁移、生成命令语法检查及缓存读写。
+- **单元测试**：运行 `Invoke-Pester -Path .\tests\TokenUsage.Tests.ps1 -PassThru`（需 Pester v3.4.0，共 57 个用例），覆盖路径展开、时间戳解析、JSON/JSONL 提取、健康度、窗口聚合、格式化、Settings 读写无 `NULL` 泄漏、Antigravity `v3`/`v9`/`v10` → `v11` 迁移、Claude `v6`/`v8` → `v9` 迁移、生成命令语法检查及缓存读写。
 - **本地构建**：`.\build.ps1` 会将 `TokenUsage.psm1`（剥离 `Export-ModuleMember`）内联注入 `TokenMonitor.ps1` 生成 `src/TokenMonitor.merged.ps1`，再调用 `Invoke-ps2exe`（`-STA -noConsole`）输出 `bin/TokenMonitor.exe` 并清理临时文件。
 - **CI 发布**：执行 `.\release.ps1` 自动递增版本号、打 `v*` 标签并推送后，`.github/workflows/release.yml` 会在 `windows-latest` 跑 `.\build.ps1` 并发布 Release 附件 `TokenMonitor.exe`。

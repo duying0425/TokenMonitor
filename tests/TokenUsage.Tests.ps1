@@ -493,7 +493,7 @@ InModuleScope TokenUsage {
             }
         }
 
-        It "Migrates Antigravity quota command from Version 3 and Version 9 to Version 10 automatically" {
+        It "Migrates Antigravity quota command from Version 3, Version 9, and Version 10 to Version 11 automatically without downgrading newer versions" {
             $tempFile = [System.IO.Path]::GetTempFileName()
             try {
                 $settings = New-DefaultTokenSettings
@@ -504,28 +504,45 @@ InModuleScope TokenUsage {
                 $loaded = Read-TokenMonitorSettings -Path $tempFile
 
                 $loadedAg = @($loaded.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
-                $loadedAg.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=10'
+                $loadedAg.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=11'
 
                 $ag['Command'] = "# TokenMonitorAntigravityQuotaCommandVersion=9`nRetrieveUserQuotaSummary"
                 Save-TokenMonitorSettings -Settings $settings -Path $tempFile
                 $loadedV9 = Read-TokenMonitorSettings -Path $tempFile
 
                 $loadedAgV9 = @($loadedV9.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
-                $loadedAgV9.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=10'
+                $loadedAgV9.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=11'
+
+                $ag['Command'] = "# TokenMonitorAntigravityQuotaCommandVersion=10`nRetrieveUserQuotaSummary"
+                Save-TokenMonitorSettings -Settings $settings -Path $tempFile
+                $loadedV10 = Read-TokenMonitorSettings -Path $tempFile
+
+                $loadedAgV10 = @($loadedV10.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
+                $loadedAgV10.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=11'
+
+                $ag['Command'] = "# TokenMonitorAntigravityQuotaCommandVersion=12`nRetrieveUserQuotaSummary"
+                Save-TokenMonitorSettings -Settings $settings -Path $tempFile
+                $loadedV12 = Read-TokenMonitorSettings -Path $tempFile
+
+                $loadedAgV12 = @($loadedV12.Providers) | Where-Object { $_.Id -eq 'antigravity' } | Select-Object -First 1
+                $loadedAgV12.Command | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=12'
             }
             finally {
                 if (Test-Path -LiteralPath $tempFile) { Remove-Item -LiteralPath $tempFile -Force }
             }
         }
 
-        It "Produces valid PowerShell syntax in Get-DefaultAntigravityCommand with daemon discovery" {
+        It "Produces valid PowerShell syntax in Get-DefaultAntigravityCommand with HTTP/HTTPS daemon discovery" {
             $cmd = Get-DefaultAntigravityCommand
             $parseErrors = $null
             $tokens = $null
             $null = [System.Management.Automation.Language.Parser]::ParseInput($cmd, [ref]$tokens, [ref]$parseErrors)
             $parseErrors.Count | Should Be 0
-            $cmd | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=10'
+            $cmd | Should Match 'TokenMonitorAntigravityQuotaCommandVersion=11'
             $cmd | Should Match '\.gemini\\antigravity\\daemon'
+            $cmd | Should Match 'httpPort'
+            $cmd | Should Match 'httpsPort'
+            $cmd | Should Match 'x-antigravity-csrf-token'
             $cmd | Should Match 'GetUserStatus'
         }
 

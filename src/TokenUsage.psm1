@@ -138,7 +138,7 @@ public static extern int sqlite3_close(System.IntPtr db);
 
 function Get-DefaultAntigravityCommand {
     return @'
-# TokenMonitorAntigravityQuotaCommandVersion=10
+# TokenMonitorAntigravityQuotaCommandVersion=11
 try {
     [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
     [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
@@ -151,7 +151,15 @@ try {
         if (-not $Candidate -or [string]::IsNullOrWhiteSpace([string]$Candidate.Port) -or [string]::IsNullOrWhiteSpace([string]$Candidate.Csrf)) {
             return $null
         }
-        $key = "$($Candidate.Port)|$($Candidate.Csrf)"
+        $scheme = if ($Candidate.PSObject.Properties['Scheme'] -and -not [string]::IsNullOrWhiteSpace([string]$Candidate.Scheme)) {
+            ([string]$Candidate.Scheme).ToLowerInvariant()
+        } else {
+            'https'
+        }
+        if ($scheme -ne 'http' -and $scheme -ne 'https') {
+            $scheme = 'https'
+        }
+        $key = "$scheme|$($Candidate.Port)|$($Candidate.Csrf)"
         if ($seen.ContainsKey($key)) {
             return $null
         }
@@ -178,8 +186,11 @@ try {
         }
 
         try {
-            $url = "https://127.0.0.1:$($Candidate.Port)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
-            $headers = @{ "x-codeium-csrf-token" = $Candidate.Csrf }
+            $url = "${scheme}://127.0.0.1:$($Candidate.Port)/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+            $headers = @{
+                "x-codeium-csrf-token" = $Candidate.Csrf
+                "x-antigravity-csrf-token" = $Candidate.Csrf
+            }
             $r = Invoke-RestMethod -Uri $url -Method Post -Headers $headers -Body "{}" -ContentType "application/json" -TimeoutSec 3 -ErrorAction Stop
             if ($r -and $r.response) {
                 return $r
@@ -215,22 +226,43 @@ try {
                         if ($pidVal -le 0 -or -not $liveLsPids.ContainsKey($pidVal)) {
                             continue
                         }
-                        $portVal = 0
-                        if ($info.PSObject.Properties['httpsPort'] -and $null -ne $info.httpsPort) {
-                            [void][int]::TryParse([string]$info.httpsPort, [ref]$portVal)
-                        }
                         $csrfVal = if ($info.PSObject.Properties['csrfToken']) { [string]$info.csrfToken } else { '' }
-                        if ($portVal -le 0 -or [string]::IsNullOrWhiteSpace($csrfVal)) {
+                        if ([string]::IsNullOrWhiteSpace($csrfVal)) {
                             continue
                         }
-                        $cand = [pscustomobject]@{
-                            Source = "Daemon"
-                            Port = [string]$portVal
-                            Csrf = $csrfVal
+                        $httpsPortVal = 0
+                        if ($info.PSObject.Properties['httpsPort'] -and $null -ne $info.httpsPort) {
+                            [void][int]::TryParse([string]$info.httpsPort, [ref]$httpsPortVal)
                         }
-                        $resp = Test-AntigravityCandidate -Candidate $cand
+                        $httpPortVal = 0
+                        if ($info.PSObject.Properties['httpPort'] -and $null -ne $info.httpPort) {
+                            [void][int]::TryParse([string]$info.httpPort, [ref]$httpPortVal)
+                        }
+                        $daemonCandidates = New-Object System.Collections.Generic.List[object]
+                        if ($httpsPortVal -gt 0) {
+                            [void]$daemonCandidates.Add([pscustomobject]@{
+                                Source = "Daemon"
+                                Scheme = "https"
+                                Port = [string]$httpsPortVal
+                                Csrf = $csrfVal
+                            })
+                        }
+                        if ($httpPortVal -gt 0) {
+                            [void]$daemonCandidates.Add([pscustomobject]@{
+                                Source = "Daemon"
+                                Scheme = "http"
+                                Port = [string]$httpPortVal
+                                Csrf = $csrfVal
+                            })
+                        }
+                        foreach ($cand in $daemonCandidates) {
+                            $resp = Test-AntigravityCandidate -Candidate $cand
+                            if ($resp) {
+                                $activeCandidate = $cand
+                                break
+                            }
+                        }
                         if ($resp) {
-                            $activeCandidate = $cand
                             break
                         }
                     }
@@ -261,11 +293,14 @@ try {
                 $tcpConns = Get-NetTCPConnection -OwningProcess $p.ProcessId -State Listen -ErrorAction SilentlyContinue
                 foreach ($conn in $tcpConns) {
                     if ($conn.LocalAddress -in @('127.0.0.1', '0.0.0.0', '::', '::1')) {
-                        [void]$legacyCandidates.Add([pscustomobject]@{
-                            Source = "Process"
-                            Port = [string]$conn.LocalPort
-                            Csrf = $procCsrf
-                        })
+                        foreach ($procScheme in @('https', 'http')) {
+                            [void]$legacyCandidates.Add([pscustomobject]@{
+                                Source = "Process"
+                                Scheme = $procScheme
+                                Port = [string]$conn.LocalPort
+                                Csrf = $procCsrf
+                            })
+                        }
                     }
                 }
 
@@ -273,10 +308,11 @@ try {
                 if (Test-Path -LiteralPath $hubLog) {
                     $logTail = Get-Content -LiteralPath $hubLog -Tail 150 -Raw -ErrorAction SilentlyContinue
                     if (-not [string]::IsNullOrWhiteSpace($logTail)) {
-                        $portMatches = [regex]::Matches($logTail, "Local:\s+https://127\.0\.0\.1:(?<port>\d+)/")
+                        $portMatches = [regex]::Matches($logTail, "Local:\s+(?<scheme>https?)://127\.0\.0\.1:(?<port>\d+)/")
                         for ($i = $portMatches.Count - 1; $i -ge 0 -and $i -ge $portMatches.Count - 3; $i--) {
                             [void]$legacyCandidates.Add([pscustomobject]@{
                                 Source = "Process+Log"
+                                Scheme = $portMatches[$i].Groups["scheme"].Value.ToLowerInvariant()
                                 Port = $portMatches[$i].Groups["port"].Value
                                 Csrf = $procCsrf
                             })
@@ -292,11 +328,12 @@ try {
         if (Test-Path -LiteralPath $hubLog) {
             $log = Get-Content -LiteralPath $hubLog -Raw -ErrorAction SilentlyContinue
             if (-not [string]::IsNullOrWhiteSpace($log)) {
-                $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Local:\s+https://127\.0\.0\.1:(?<port>\d+)/")
+                $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Local:\s+(?<scheme>https?)://127\.0\.0\.1:(?<port>\d+)/")
                 $added = 0
                 for ($i = $matches.Count - 1; $i -ge 0 -and $added -lt 4; $i--) {
                     [void]$legacyCandidates.Add([pscustomobject]@{
                         Source = "Antigravity Log"
+                        Scheme = $matches[$i].Groups["scheme"].Value.ToLowerInvariant()
                         Port = $matches[$i].Groups["port"].Value
                         Csrf = $matches[$i].Groups["csrf"].Value
                     })
@@ -318,10 +355,11 @@ try {
                 if ([string]::IsNullOrWhiteSpace($log)) {
                     continue
                 }
-                $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Language server listening on random port at (?<port>\d+) for HTTPS")
+                $matches = [regex]::Matches($log, "--csrf_token\s+(?<csrf>[0-9a-fA-F-]+)[\s\S]*?Language server listening on random port at (?<port>\d+) for (?<scheme>HTTPS?)")
                 for ($i = $matches.Count - 1; $i -ge 0 -and $legacyCandidates.Count -lt 16; $i--) {
                     [void]$legacyCandidates.Add([pscustomobject]@{
                         Source = "Antigravity IDE"
+                        Scheme = $matches[$i].Groups["scheme"].Value.ToLowerInvariant()
                         Port = $matches[$i].Groups["port"].Value
                         Csrf = $matches[$i].Groups["csrf"].Value
                     })
@@ -376,8 +414,16 @@ try {
     $plan = $null
     try {
         if ($activeCandidate) {
-            $statusUrl = "https://127.0.0.1:$($activeCandidate.Port)/exa.language_server_pb.LanguageServerService/GetUserStatus"
-            $statusHeaders = @{ "x-codeium-csrf-token" = $activeCandidate.Csrf }
+            $activeScheme = if ($activeCandidate.PSObject.Properties['Scheme'] -and -not [string]::IsNullOrWhiteSpace([string]$activeCandidate.Scheme)) {
+                ([string]$activeCandidate.Scheme).ToLowerInvariant()
+            } else {
+                'https'
+            }
+            $statusUrl = "${activeScheme}://127.0.0.1:$($activeCandidate.Port)/exa.language_server_pb.LanguageServerService/GetUserStatus"
+            $statusHeaders = @{
+                "x-codeium-csrf-token" = $activeCandidate.Csrf
+                "x-antigravity-csrf-token" = $activeCandidate.Csrf
+            }
             $statusResp = Invoke-RestMethod -Uri $statusUrl -Method Post -Headers $statusHeaders -Body "{}" -ContentType "application/json" -TimeoutSec 2 -ErrorAction Stop
             if ($statusResp -and $statusResp.userStatus) {
                 if ($statusResp.userStatus.userTier -and -not [string]::IsNullOrWhiteSpace([string]$statusResp.userStatus.userTier.name)) {
@@ -1469,9 +1515,14 @@ function Read-TokenMonitorSettings {
             $migrated = $true
         }
         else {
-            if ($provider.Id -eq 'antigravity' -and ([string]::IsNullOrWhiteSpace($provider.Command) -or ($provider.Command).IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($provider.Command).IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or ($provider.Command).IndexOf('TokenMonitorAntigravityQuotaCommandVersion=10', [StringComparison]::OrdinalIgnoreCase) -lt 0)) {
-                $provider.Command = $defaultGeminiCommand
-                $migrated = $true
+            if ($provider.Id -eq 'antigravity') {
+                $agCmd = [string]$provider.Command
+                $agVerMatch = [regex]::Match($agCmd, 'TokenMonitorAntigravityQuotaCommandVersion=(\d+)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+                $agVer = if ($agVerMatch.Success) { [int]$agVerMatch.Groups[1].Value } else { 0 }
+                if ([string]::IsNullOrWhiteSpace($agCmd) -or $agCmd.IndexOf('gemini.google.com/usage', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $agCmd.IndexOf('v1internal:retrieveUserQuota', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $agCmd.IndexOf('RetrieveUserQuotaSummary', [StringComparison]::OrdinalIgnoreCase) -lt 0 -or $agVer -lt 11) {
+                    $provider.Command = $defaultGeminiCommand
+                    $migrated = $true
+                }
             }
             elseif ($provider.Id -eq 'codex' -and
                 ([string]::IsNullOrWhiteSpace($provider.Command) -or
